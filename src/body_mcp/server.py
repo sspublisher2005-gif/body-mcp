@@ -88,7 +88,7 @@ class BodyMCPServer(MCPServer):
 
     MCP SDK 2.3 returns raw pydantic text with is_error=True on a bad tool
     call. The README promises every tool answers {success, message, data};
-    this boundary keeps that promise without touching each of the 83 tools.
+    this boundary keeps that promise without touching each of the 86 tools.
     """
 
     async def list_tools(self):
@@ -125,13 +125,16 @@ mcp = BodyMCPServer(
         "acting, take ONE validated action, then prove it with reflex_verify — "
         "UNCONFIRMED is not done. When anything fails, call body_failure_context() "
         "before retrying. Never log in, bypass a block, install software, or claim "
-        "an unverified capability works. The tool list is a small core view (14 of 83) "
-        "to save context: call body_focus('browser'|'windows-desktop'|'research'|'all') "
-        "to widen it, or body_tool_search(query) to find any tool by description."
+        "an unverified capability works. The default view (45 of 86) INCLUDES every "
+        "tool named here and in body_capabilities(), so your client can call them "
+        "without widening. body_focus('browser'|'windows-desktop'|'research'|'core') "
+        "is only for clients that honour tools/list_changed; body_tool_search(query) "
+        "finds any tool by description, but a client that fixed its list at connect "
+        "must reconnect to call one that was not shown."
     ),
 )
 
-TOOL_COUNT = 83
+TOOL_COUNT = 86
 
 
 async def _registered_tool_count() -> int:
@@ -586,6 +589,70 @@ async def body_privacy_preflight(show_ip: bool = False) -> dict:
                 "data": {"permission": allowed.decision}}
     return {"success": True, "message": "privacy preflight",
             "data": privacy.preflight(show_ip=show_ip)}
+
+
+@mcp.tool()
+async def body_consent_grant(origin: str, minutes: int = 60) -> dict:
+    """Grant a time-boxed READ scope for one origin: reads there skip the prompt.
+
+    Consequential/write actions ALWAYS still need a fresh approval, even with an
+    active scope. Scope lives in consents.json, expires on its own, and is
+    revocable with body_consent_revoke. Minutes capped at 1440 (24 h)."""
+    allowed = permissions.check("user_preferences", tool="body_consent_grant",
+                                target=origin, risk="low",
+                                action="grant a scoped consent")
+    if not allowed.allowed:
+        return {"success": False, "message": allowed.message,
+                "data": {"permission": allowed.decision}}
+    from . import consent_scopes
+
+    result = consent_scopes.grant(origin, minutes=minutes)
+    if not result.get("ok"):
+        return {"success": False, "message": result["reason"],
+                "data": {"origin": origin}}
+    permissions.record_audit("body_consent_grant", "user_preferences", "allow",
+                            origin, evidence={"minutes": minutes})
+    return {"success": True,
+            "message": (f"read scope granted for {result['origin']} for "
+                        f"{result['minutes']} minute(s)"),
+            "data": result}
+
+
+@mcp.tool()
+async def body_consent_revoke(origin: str = "") -> dict:
+    """Revoke scoped consent. Empty origin revokes ALL scopes."""
+    allowed = permissions.check("user_preferences", tool="body_consent_revoke",
+                                target=origin or "all", risk="low",
+                                action="revoke scoped consent")
+    if not allowed.allowed:
+        return {"success": False, "message": allowed.message,
+                "data": {"permission": allowed.decision}}
+    from . import consent_scopes
+
+    removed = consent_scopes.revoke(origin)
+    permissions.record_audit("body_consent_revoke", "user_preferences", "allow",
+                            origin or "all", evidence={"removed": removed})
+    return {"success": True,
+            "message": (f"revoked {removed} scope(s)"
+                        + (f" for {origin}" if origin else "")),
+            "data": {"removed": removed, "origin": origin or "all"}}
+
+
+@mcp.tool()
+async def body_consent_list() -> dict:
+    """List the active (non-expired) scoped consents."""
+    allowed = permissions.check("user_preferences", tool="body_consent_list",
+                                target="list", risk="low",
+                                action="list scoped consents")
+    if not allowed.allowed:
+        return {"success": False, "message": allowed.message,
+                "data": {"permission": allowed.decision}}
+    from . import consent_scopes
+
+    scopes = consent_scopes.active()
+    return {"success": True,
+            "message": f"{len(scopes)} active scope(s)",
+            "data": {"scopes": scopes}}
 
 
 @mcp.tool()
@@ -1634,7 +1701,7 @@ def body_operating_procedure() -> str:
 
 @mcp.tool()
 async def body_tool_search(query: str, limit: int = 5) -> dict:
-    """Find the right tool by DESCRIPTION, not by guessing among 83 names.
+    """Find the right tool by DESCRIPTION, not by guessing among 86 names.
 
     Local relevance search over names + descriptions — nothing leaves the
     machine, no external API, no model download. It searches the FULL registry,
@@ -1688,13 +1755,16 @@ async def body_context_report() -> dict:
 
 
 @mcp.tool()
-async def body_focus(mode: str = "all") -> dict:
-    """Widen or narrow tools/list to a role. Default view is core (~14 of 83).
+async def body_focus(mode: str) -> dict:
+    """Widen or narrow tools/list to a role. The default view already includes
+    every tool the handshake and body_capabilities() tell you to call.
 
     mode: core | all | browser | windows-desktop | research.
-    Hidden tools are NOT removed: they stay callable by name, and body_tool_search
-    always searches the full registry. The client is notified with
-    notifications/tools/list_changed. body_focus('all') restores all 83."""
+    A narrow view only helps clients that honour notifications/tools/list_changed;
+    clients that fix their tool list at connect cannot call hidden tools at all.
+    body_tool_search always searches the full registry, but finding a hidden tool
+    does not make it callable in such a client - reconnect with a wider view.
+    """
     allowed = permissions.check("model_selection", tool="body_focus", target=mode,
                                 risk="low", action="change the visible tool set")
     if not allowed.allowed:
@@ -1705,12 +1775,18 @@ async def body_focus(mode: str = "all") -> dict:
         return {"success": False, "message": result["reason"], "data": {}}
     import contextlib
 
+    from mcp.server.mcpserver.server import MCPServer
+
     with contextlib.suppress(Exception):
         await mcp.session.send_tool_list_changed()
+    visible_names = sorted(focus_mod.visible_tools(
+        tool.name for tool in await MCPServer.list_tools(mcp)))
     return {"success": True,
-            "message": (f"tool list focused on {mode}: {result['visible']} tools visible; "
-                        "hidden tools remain callable by name"),
-            "data": result}
+            "message": (f"tool list focused on {mode}: {result['visible']} tools visible. "
+                        "NOTE: clients that fix their tool list at connect will NOT see "
+                        "the new list or be able to call hidden tools - reconnect with a "
+                        "wider view if a name below is unavailable."),
+            "data": {**result, "visible_tools": visible_names}}
 
 
 @mcp.tool()
@@ -1719,11 +1795,13 @@ async def body_capabilities() -> dict:
     to use each tool group. Says which capabilities are blocked here and why.
 
     It is a compact self-description derived from body_status(), so an agent
-    does not have to guess among 83 tools or fall back to webfetch/websearch.
+    does not have to guess among 86 tools or fall back to webfetch/websearch.
     Use the work_loop and when_to_use fields to drive EYES -> BRAIN -> HANDS ->
-    VERIFY. Every claim stays with its verification state; UNCONFIRMED is not done."""
+    VERIFY. Every claim stays with its verification state; UNCONFIRMED is not done.
+    callable_tools are the ones YOUR CLIENT was actually shown at connect."""
     current = await body_status()
-    return capabilities_mod.build(current)
+    visible = {tool.name for tool in await mcp.list_tools()}
+    return capabilities_mod.build(current, visible)
 
 
 @mcp.tool()
@@ -1749,7 +1827,11 @@ async def body_status() -> dict:
         "version": __version__,
         "platform": platform.platform(),
         "server": {"status": "ok", "transport": "stdio",
-                   "tools_registered": await _registered_tool_count()},
+                   "tools_registered": await _registered_tool_count(),
+                   "tools_in_your_view": len(await mcp.list_tools()),
+                   "focus": focus_mod.current(),
+                   "view_note": ("registered != visible: a client that fixes its tool "
+                                 "list at connect can only call what it was shown")},
         "browser": {"playwright_importable": _module_ok("playwright"),
                     "mode": "headless" if config.browser_headless() else "headed",
                     "shared_page_launched": shared_alive,

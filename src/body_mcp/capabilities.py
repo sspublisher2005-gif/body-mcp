@@ -1,6 +1,6 @@
 """Auto-use: one compact manifest so an agent knows WHAT the body has, and WHEN to use it.
 
-The problem this solves: an 83-tool MCP server is invisible to an agent that
+The problem this solves: an 86-tool MCP server is invisible to an agent that
 doesn't know to look. It reaches for webfetch/websearch instead. `body_capabilities`
 is the one tool an agent should call FIRST; it returns a short, machine-specific
 answer plus the exact tool to reach for next.
@@ -57,14 +57,32 @@ def _available(status: dict) -> dict:
     }
 
 
-def build(status: dict) -> dict:
+# Tool names this manifest tells the agent to call. Every one MUST be in the
+# default view; otherwise the agent is told to use a tool its client cannot see.
+ADVERTISED_TOOLS = {
+    "body_capabilities", "body_tool_search", "body_failure_context", "body_focus",
+    "body_status", "body_lessons", "body_workflow_note", "body_workflow_report",
+    "reflex_ask", "reflex_verify", "memory_search", "memory_write",
+    "eyes_see_browser", "eyes_see_desktop", "desktop_watch_read", "research_video",
+    "hands_click", "hands_type", "hands_open", "hands_press", "hands_scroll",
+    "hands_batch", "desktop_click", "desktop_type", "browser_bridge",
+    "research_any", "research_source", "research_collect",
+}
+
+
+def build(status: dict, visible: set[str] | None = None) -> dict:
     facts = _available(status)
     usable = [name for name, ok in facts.items() if ok]
     blocked = [name for name, ok in facts.items() if not ok]
 
-    next_step = "eyes_see_browser(url) to look before acting"
-    if not facts["browser"]:
-        next_step = "the browser is unavailable on this machine - use the desktop or research tools"
+    not_in_view = sorted(ADVERTISED_TOOLS - visible) if visible is not None else []
+    if "eyes_see_browser" in (visible or ADVERTISED_TOOLS):
+        next_step = "eyes_see_browser(url) to look before acting"
+    elif "eyes_see_desktop" in (visible or ADVERTISED_TOOLS):
+        next_step = "eyes_see_desktop() to look before acting"
+    else:
+        next_step = ("no eye tool is in your current view - call body_focus('all') "
+                     "and reconnect your client before acting")
 
     return {
         "success": True,
@@ -78,12 +96,19 @@ def build(status: dict) -> dict:
             "use_instead_of_web_tools": {
                 "why": ("if I can read a page or research a source with a body tool, "
                         "I must not reach for webfetch/websearch instead"),
-                "tools": ["eyes_see_browser", "research_any", "research_source",
-                          "research_video", "research_collect"],
+                "tools": [name for name in ("eyes_see_browser", "research_any",
+                                            "research_source", "research_video",
+                                            "research_collect")
+                          if visible is None or name in visible],
             },
             "when_to_use": WHEN,
             "available_here": usable,
             "blocked_here": blocked,
+            "callable_tools": sorted(visible) if visible is not None else sorted(ADVERTISED_TOOLS),
+            "not_in_your_view": not_in_view,
+            "view_note": ("This manifest only lists tools your client was shown at "
+                          "connect. If a name is missing, your client fixes its tool "
+                          "list and cannot call hidden tools - reconnect with a wider view."),
             "next_step": next_step,
             "verification_states": ["CONFIRMED", "UNCONFIRMED", "PARTIAL", "FAILED",
                                     "BLOCKED", "CANCELLED", "needs_user"],

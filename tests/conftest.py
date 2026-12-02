@@ -78,13 +78,17 @@ def _shared_event_loop():
 
 @pytest.fixture(autouse=True)
 def reset_browser_state():
+    from body_mcp import focus
+
     browser.REF_MAP.clear()
     _clear_cooldowns()
+    focus.set_focus("core")  # focus is process-global: never leak a widened view
     with contextlib.suppress(Exception):
         asyncio.run(approvals.clear())
     with contextlib.suppress(Exception):
         asyncio.run(attach._disconnect(silent=True))
     yield
+    focus.set_focus("core")
     browser.REF_MAP.clear()
     _clear_cooldowns()
     with contextlib.suppress(Exception):

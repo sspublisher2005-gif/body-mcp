@@ -29,6 +29,7 @@ def expected_tools():
         "body_profile", "body_models", "body_recommend", "research_collect",
         "body_speak", "body_stop_speaking", "body_voice_engines", "body_windows",
         "browser_bridge", "body_open_external", "research_video",
+        "body_consent_grant", "body_consent_revoke", "body_consent_list",
         "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
         "research_youtube_search",
         "research_sources", "research_source", "reflex_interview",

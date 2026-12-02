@@ -7,13 +7,17 @@ from body_mcp import focus, server
 
 
 def test_default_focus_is_core():
-    # A fresh client pays ~8 KB of schema, not ~53 KB.
+    # The default view includes every tool the manifest names; a client that
+    # fixes its tool list at connect must be able to call them.
     assert focus.current() == "core"
     listed = asyncio.run(server.mcp.list_tools())
     names = {tool.name for tool in listed}
     assert len(names) == len(focus.CORE)
     assert "body_capabilities" in names
-    assert "hands_click" not in names  # widened with body_focus, never required
+    assert "body_tool_search" in names
+    assert "body_failure_context" in names
+    assert "hands_click" in names
+    assert "desktop_click" in names
 
 
 def test_focus_widens_and_restores_the_list():
@@ -29,19 +33,20 @@ def test_focus_widens_and_restores_the_list():
             return core, wide, browser, back
 
     core, wide, browser, back = asyncio.run(flow())
-    assert wide == 83
+    assert wide == 86
     assert core == back == len(focus.CORE)
     assert core < browser < wide, (core, browser, wide)
     assert focus.current() == "core"
 
 
 def test_hidden_tools_stay_callable():
+    # A tool outside the default view must still be callable when the client
+    # allows it (e.g. an in-process client); clients that fix their list cannot.
     async def flow():
         async with Client(server.mcp) as client:
             names = {t.name for t in (await client.list_tools()).tools}
-            assert "hands_click" not in names  # hidden from the default view
-            # but still callable by name
-            result = await client.call_tool("hands_click", {"target": "no-such-element"})
+            assert "demo_learn" not in names  # hidden from the default view
+            result = await client.call_tool("demo_learn", {})
             assert "success" in result.content[0].text or result.isError
 
     asyncio.run(flow())

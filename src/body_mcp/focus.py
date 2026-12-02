@@ -4,7 +4,7 @@ Problem: 79 tool schemas flood the agent's context and make tool selection
 worse (the exact reason an agent reached for webfetch instead of the body).
 
 Solution: BodyMCPServer.list_tools() consults this module. The default view is
-CORE (~14 control-plane tools) so a fresh client pays ~9 KB of schema instead of
+CORE (~17 control-plane tools) so a fresh client pays ~9 KB of schema instead of
 ~54 KB. An agent widens it with body_focus("browser"|"windows-desktop"|
 "research"|"all") and the server re-lists via notifications/tools/list_changed.
 
@@ -14,12 +14,29 @@ can never strand a capability.
 """
 from __future__ import annotations
 
-# The always-visible control plane: an agent needs these whatever the role.
+# The default view MUST contain every tool the server's own instructions and
+# capability manifest tell the agent to call. A client that filters calls by
+# tools/list cannot call a hidden tool, so "callable by name" was a lie in
+# OpenCode. Narrow roles are opt-in via body_focus(), not the default.
 CORE = {
-    "body_capabilities", "body_status", "body_events", "body_cancel",
-    "body_focus", "reflex_verify", "reflex_ask", "body_workflow_note",
-    "body_workflow_report", "body_lessons", "memory_search", "memory_write",
-    "body_profile", "body_privacy_preflight",
+    # control plane
+    "body_capabilities", "body_status", "body_context_report", "body_events",
+    "body_cancel", "body_focus", "body_tool_search", "body_failure_context",
+    "body_lessons", "body_profile", "body_privacy_preflight",
+    "body_workflow_note", "body_workflow_report",
+    "body_consent_grant", "body_consent_revoke", "body_consent_list",
+    "reflex_ask", "reflex_verify", "memory_search", "memory_write",
+    # eyes (the first step of the loop)
+    "eyes_see_browser", "eyes_see_desktop", "research_video",
+    # hands
+    "hands_open", "hands_click", "hands_type", "hands_press", "hands_scroll",
+    "hands_batch", "browser_bridge", "attach_browser", "detach_browser",
+    "list_tabs", "select_tab",
+    # native desktop
+    "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
+    "desktop_monitors", "desktop_watch_read", "body_windows",
+    # research (the manifest tells the agent to use these instead of webfetch)
+    "research_sources", "research_source", "research_any", "research_collect",
 }
 
 FOCUS = {

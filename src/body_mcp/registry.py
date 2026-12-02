@@ -99,6 +99,10 @@ RECORDS = [
 
 _version_cache: dict[str, tuple[float, str | None]] = {}
 VERSION_TTL = 300.0
+# Bounded probing: body_models must never hang on a slow CLI. On a low-power
+# laptop 12 x 5s --version probes blew past the stdio guard's 45s deadline.
+VERSION_PROBE_BUDGET_S = 2.0
+VERSION_PROBE_TIMEOUT_S = 1.0
 
 
 def _installed(name: str) -> bool:
@@ -115,7 +119,7 @@ def _installed(name: str) -> bool:
     return bool(shutil.which(name))
 
 
-def _version(name: str) -> str | None:
+def _version(name: str, deadline: float | None = None) -> str | None:
     """Detect the installed CLI version (cached; a slow CLI must not stall a status call)."""
     if name in ("faster-whisper", "windows-sapi"):
         return None
@@ -126,8 +130,14 @@ def _version(name: str) -> str | None:
     exe = shutil.which(name)
     version: str | None = None
     if exe:
+        # Stop probing when the shared budget is gone; a cached/None answer is
+        # better than a status call that takes a minute.
+        left = (deadline - time.monotonic()) if deadline is not None else VERSION_PROBE_TIMEOUT_S
+        if left <= 0.05:
+            return cached[1] if cached else None
         try:
-            out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5)
+            out = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                                 timeout=min(VERSION_PROBE_TIMEOUT_S, left))
             text = (out.stdout or out.stderr or "").strip().splitlines()
             version = text[0][:80] if text else None
         except Exception:
@@ -139,11 +149,14 @@ def _version(name: str) -> str | None:
 def listing() -> list[dict]:
     """The catalogue with live availability for this machine."""
     profile = sysprofile.summary()
+    # Bound the total time spent probing CLIs so a status call cannot stall the
+    # whole stdio guard (the 45s timeout that made this tool flaky).
+    deadline = time.monotonic() + VERSION_PROBE_BUDGET_S
     items = []
     for record in RECORDS:
         entry = dict(record)
         entry["installed"] = _installed(record["name"])
-        entry["version_detected"] = _version(record["name"])
+        entry["version_detected"] = _version(record["name"], deadline)
         if record["name"] == "faster-whisper":
             entry["local_models"] = profile.get("whisper_models_local", [])
         if record["kind"] == "harness":

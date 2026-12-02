@@ -247,6 +247,17 @@ def check(capability: str, *, tool: str, target: object, risk: str, action: str)
     if denied:
         return denied
     if value == "ask" or capability in ALWAYS_HUMAN_IN_LOOP:
+        # Scoped, time-boxed consent can waive the prompt for READ actions only.
+        # Consequential/write actions always need a fresh approval.
+        try:
+            from . import consent_scopes
+            if (value == "ask" and capability not in ALWAYS_HUMAN_IN_LOOP
+                    and consent_scopes.has_scope(target, capability)):
+                return Decision(True, "scope",
+                                f"allowed by scoped consent for {action} "
+                                "(origin, time-boxed; revoke with body_consent_revoke).")
+        except Exception:
+            pass
         return Decision(False, "ask",
                         f"approval required before {action}. "
                         "Call reflex_ask(question=..., action={'tool':..., 'capability':..., "
@@ -277,6 +288,15 @@ async def authorize(capability: str, *, tool: str, target: object, risk: str, ac
         return denied
     if value == "allow" and capability not in ALWAYS_HUMAN_IN_LOOP:
         return Decision(True, "allow", f"allowed by profile for {action}")
+    # Scoped, time-boxed consent waives the prompt for READ actions only.
+    try:
+        from . import consent_scopes
+        if consent_scopes.has_scope(target, capability):
+            return Decision(True, "scope",
+                            f"allowed by scoped consent for {action} "
+                            "(origin, time-boxed; revoke with body_consent_revoke).")
+    except Exception:
+        pass
     spec = required_action_spec(tool, capability, target, url, task_id)
     ok = await approvals.consume(spec)
     if not ok:

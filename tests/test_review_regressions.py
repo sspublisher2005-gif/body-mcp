@@ -1,6 +1,7 @@
 """Regressions for the bugs found by the 2026-11-22 code reviews."""
 import asyncio
 import os
+import time
 
 from body_mcp import bridge, reflex, server, user_browser
 
@@ -110,3 +111,59 @@ def test_tool_search_finds_tools_hidden_by_the_default_focus():
             focus.set_focus("core")
 
     asyncio.run(flow())
+
+
+def test_model_version_probes_are_time_bounded(monkeypatch):
+    # body_models used to run 12 x 5s --version probes and blow the 45s stdio guard.
+    from body_mcp import registry
+
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen["timeout"] = kwargs.get("timeout")
+        return type("R", (), {"stdout": "v1\n", "stderr": ""})()
+
+    monkeypatch.setattr(registry.subprocess, "run", fake_run)
+    monkeypatch.setattr(registry.shutil, "which", lambda name: "/usr/bin/fake")
+    registry._version_cache.clear()
+    registry._version("opencode", time.monotonic() + 10)
+    assert seen["timeout"] == registry.VERSION_PROBE_TIMEOUT_S
+    # An exhausted budget must skip the probe entirely.
+    seen.clear()
+    registry._version_cache.clear()
+    assert registry._version("opencode", time.monotonic() - 1) is None
+    assert "timeout" not in seen
+
+
+def test_manifest_never_advertises_an_uncallable_tool():
+    # Bug #2 from the Studio tester: body_capabilities named tools that the
+    # client could not see. Every advertised name must be in the default view.
+    from body_mcp import capabilities
+
+    visible = {t.name for t in asyncio.run(server.mcp.list_tools())}
+    assert visible >= capabilities.ADVERTISED_TOOLS, (
+        sorted(capabilities.ADVERTISED_TOOLS - visible))
+    data = asyncio.run(server.body_capabilities())["data"]
+    assert data["not_in_your_view"] == [], data["not_in_your_view"]
+    assert set(data["callable_tools"]) == visible
+    assert set(data["use_instead_of_web_tools"]["tools"]) <= visible
+
+
+def test_body_focus_requires_an_explicit_mode():
+    # Bug #4: body_focus({group:...}) used to silently succeed and reset to all.
+    async def flow():
+        from mcp import Client
+
+        async with Client(server.mcp) as client:
+            result = await client.call_tool("body_focus", {"group": "windows-desktop"})
+            return result.is_error or "mode" in result.content[0].text.lower()
+
+    assert asyncio.run(flow()) is True
+
+
+def test_body_status_distinguishes_registered_from_visible():
+    # Bug #5: four conflicting counts. The status now states both plus the focus.
+    s = asyncio.run(server.body_status())["data"]["server"]
+    assert s["tools_registered"] == 86
+    assert s["tools_in_your_view"] == len(asyncio.run(server.mcp.list_tools()))
+    assert s["focus"] == "core"
