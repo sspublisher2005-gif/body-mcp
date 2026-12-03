@@ -36,6 +36,8 @@ CORE = {
     "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
     "desktop_read_text", "desktop_click_text",
     "desktop_monitors", "desktop_watch_read", "body_windows",
+    # the only way to put a page in the user's own browser with no extension
+    "body_open_external",
     # research (the manifest tells the agent to use these instead of webfetch)
     "research_sources", "research_source", "research_any", "research_collect",
 }

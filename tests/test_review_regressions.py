@@ -22,6 +22,16 @@ def test_other_browser_tools_refuse_without_a_connection(monkeypatch):
     assert r["status"] == "needs_user"
 
 
+def test_the_refusal_offers_a_connection_free_fallback():
+    """A dead end is not an answer: the agent must be told what it can still do."""
+    r = user_browser.refusal()
+    fallback = r["data"]["fallback"]
+    assert fallback["if_the_page_is_already_on_screen"]["tool"] == "eyes_see_desktop"
+    assert "paste" in fallback["if_you_already_have_the_text"]
+    # The fallback must state what it loses, not just that it exists.
+    assert "DOM" in fallback["if_the_page_is_already_on_screen"]["you_lose"]
+
+
 def test_private_screenshot_is_refused():
     r = asyncio.run(server.eyes_see_browser(url="https://example.com",
                                             private=True, screenshot=True))

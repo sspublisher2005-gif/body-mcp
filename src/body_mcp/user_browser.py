@@ -27,6 +27,22 @@ def refusal() -> dict:
             "revoke": "click 'Disconnect & forget' in the extension popup at any time",
             "note": ("the body never logs in, types credentials, posts, votes or "
                      "bypasses access controls"),
+            # The refusal must not dead-end the agent. These are the safe
+            # alternatives that need no connection, in order of what they lose.
+            "fallback": {
+                "if_the_page_is_already_on_screen": {
+                    "tool": "eyes_see_desktop",
+                    "you_get": "the visible screen as text (OCR)",
+                    "you_lose": ("the DOM, links, hidden text and the page source - only the "
+                                 "viewport is read"),
+                    "paging": ("moving down a long page needs desktop_click_text or a "
+                               "scroll, which takes the user's cursor; read it in slices"),
+                    "why_safe": ("read-only, the user's own window, nothing written to disk; "
+                                 "it does not log in or bypass anything"),
+                },
+                "if_you_already_have_the_text": ("paste it into the conversation - no "
+                                                 "browser and no screen capture needed"),
+            },
         },
     }
 

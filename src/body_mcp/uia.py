@@ -504,8 +504,10 @@ def read_text(title: str, language: str = "eng") -> dict:
         return {"ok": False, "covered": True, "window": target["title"],
                 "reason": f"{target['title']!r} is not in front ({covering!r} is), so "
                           "reading it would report another app's pixels",
-                "hint": "call desktop_focus first (that takes the user's focus), or use "
-                        "eyes_see_desktop to read the whole screen as it is"}
+                "hint": ("bring that window to the front yourself, then retry; or use "
+                         "eyes_see_desktop to read the whole screen as it is (the body has "
+                         "no focus tool: stealing your focus on purpose is not something it "
+                         "does)")}
     shot = eyes.capture_png(region=target["region"])
     if not shot.get("ok"):
         return {"ok": False, "reason": shot.get("reason")}
