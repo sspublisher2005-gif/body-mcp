@@ -6,10 +6,10 @@ machines have neither. Windows already ships a UI Automation client
 (Windows.Media.Ocr). One short-lived `powershell.exe` reaches both, so eyes and
 hands work on a stock Windows 10/11 machine without installing anything.
 
-Measured cost on this machine (1920x1080, Windows 11): OCR ~1.9 s; a UI Automation
-walk 7-18 s, because loading the .NET automation assemblies dominates. So OCR is
-the fast universal path and UI Automation is the optional precise one - callers are
-told which they used.
+Measured cost on this machine (1920x1080, Windows 11): OCR ~1.9 s of actual work
+(≈7 s per call cold); UI Automation ~2 s for a small window and ~3.6 s for a
+3010-node Chromium window. Most of a cold call is PowerShell + .NET assembly
+loading, not the walk itself. Callers are told which path they used.
 
 Truth rules:
   - every call reports what actually happened; a missing language pack, an app that
@@ -166,7 +166,10 @@ function Get-Children($el) {
         $c = $walker.GetFirstChild($el)
         while ($null -ne $c) { $null = $kids.Add($c); $c = $walker.GetNextSibling($c) }
     } catch { }
-    return $kids
+    # The leading comma keeps PowerShell from unrolling a 1-item list into a bare
+    # element: indexing that element returns $null and the walk dies silently,
+    # which used to make a perfectly readable window report "no accessibility names".
+    return ,$kids
 }
 
 function Find-Controls($window, $name) {
@@ -187,16 +190,16 @@ function Find-Controls($window, $name) {
                     $info = Get-Info $el
                     $info | Add-Member -NotePropertyName exact -NotePropertyValue ($label.ToLower() -eq $needle)
                     $null = $out.Add($info)
-                    if ($info.exact) { return $out }
+                    if ($info.exact) { return ,$out }
                 }
             } catch { }
         }
         if ($depth -lt $DEEP) {
             $kids = Get-Children $el
-            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], $depth + 1)) }
+            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], ($depth + 1))) }
         }
     }
-    return $out
+    return ,$out
 }
 
 function Walk($root) {
@@ -217,10 +220,10 @@ function Walk($root) {
         }
         if ($depth -lt $DEEP) {
             $kids = Get-Children $el
-            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], $depth + 1)) }
+            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], ($depth + 1))) }
         }
     }
-    return $out
+    return ,$out
 }
 
 try {

@@ -9,8 +9,7 @@ two layers:
      Windows UI Automation is reached through `native.py` (no install at all).
   2. **Text on screen** - many apps (Qt, canvas, games, some Electron builds)
      expose no accessibility names, so `read_text` and `click_text` OCR the window
-     and act on what a human can actually read. On this machine that is also the
-     fast path: ~2 s, against 7-18 s for the .NET automation walk.
+     and act on what a human can actually read (~2 s of OCR plus the capture).
 
 Safety model (the same rules as the browser hands):
   - only windows the USER names may be touched (never "the topmost window"),
@@ -36,8 +35,8 @@ import time
 
 from . import native, native_input
 
-MAX_CONTROLS = 200
-MAX_NAME = 120
+MAX_CONTROLS = 120
+MAX_NAME = 80
 MAX_TEXT = 4000
 SENSITIVE_HINTS = ("password", "passwort", "secret", "pin", "otp", "credit card",
                     "card number", "cvv", "security code")
@@ -214,7 +213,12 @@ def _native_inspect(title: str, timeout: float = 10.0) -> dict:
         })
     out = {"ok": True, "window": result.get("window", ""),
            "controls": controls, "count": len(controls),
-           "backend": "native", "ms": int((time.time() - started) * 1000)}
+           # What the OS actually exposed vs what we return: a truncated tree must be
+           # visible, otherwise "12 controls" reads as the whole window.
+           "elements_seen": int(result.get("count") or 0),
+           "truncated": int(result.get("count") or 0) > len(controls),
+           "backend": "native", "method": "uia", "parallel_safe": True,
+           "ms": int((time.time() - started) * 1000)}
     if result.get("blind"):
         out["blind"] = True
     return out
@@ -250,7 +254,9 @@ def inspect(title: str, timeout: float = 10.0) -> dict:
             if len(controls) >= MAX_CONTROLS:
                 break
         return {"ok": True, "window": _window_text(window), "controls": controls,
-                "count": len(controls), "backend": "pywinauto"}
+                "count": len(controls), "elements_seen": len(controls),
+                "truncated": len(controls) >= MAX_CONTROLS,
+                "backend": "pywinauto", "method": "uia", "parallel_safe": True}
     except RuntimeError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:

@@ -1,12 +1,16 @@
 """The zero-install desktop path: Windows OCR, word-box clicking, honest refusals.
 
-These tests never touch the real screen, the real cursor or a real window: every
-side effect is replaced. What they prove is the part that was broken - the body
-either works with no install, or says exactly why it cannot.
+These tests never move the real cursor, never click and never type: every side
+effect is replaced. One test reads a real window when a browser is open, because
+the bug it guards was invisible to fakes. What they prove is the part that was
+broken - the body either works with no install, or says exactly why it cannot.
 """
 from __future__ import annotations
 
 import asyncio
+import sys
+
+import pytest
 
 from body_mcp import eyes, native_input, ocr, server, uia, windows
 from body_mcp.ocr.locate import locate
@@ -194,3 +198,47 @@ def test_permission_denial_does_not_fall_through_to_the_screen(monkeypatch):
     monkeypatch.setattr(uia, "click_text", lambda *a, **k: called.append(a) or {"ok": True})
     asyncio.run(server.desktop_click_text(title="App", text="Run"))
     assert called == []
+
+
+def test_inspect_says_how_much_it_hid(monkeypatch):
+    """A truncated tree must say so: "12 controls" otherwise reads as the window."""
+    rows = [{"name": f"button {i}", "type": "Button", "enabled": True,
+             "left": 0, "top": 0, "width": 10, "height": 10} for i in range(400)]
+    monkeypatch.setattr(uia.native, "uia",
+                        lambda *a, **k: {"ok": True, "window": "Fake",
+                                         "count": len(rows), "named": len(rows),
+                                         "controls": rows})
+    result = uia._native_inspect("Fake")
+    assert result["count"] == uia.MAX_CONTROLS
+    assert result["elements_seen"] == 400
+    assert result["truncated"] is True
+    assert result["method"] == "uia"
+    assert result["parallel_safe"] is True
+
+
+def test_inspect_reads_a_real_chromium_tree():
+    """Regression, measured on this machine, not invented.
+
+    A Chromium window exposes its chrome-level controls: Edge here reported 48
+    elements with Minimize/Restore/Close named. The embedded PowerShell had
+    `Push(@($kids[$i], $depth + 1))`, and because the comma operator binds tighter
+    than `+`, that became `@($kids[$i], $depth) + 1`: the depth never incremented,
+    so `$depth -gt 0` never fired, the walk crawled the entire tree and returned
+    nothing while claiming `blind: true`. A perfectly readable app was reported as
+    having no accessibility tree, and the agent gave up.
+
+    Skips when no browser is open; never clicks, only reads.
+    """
+    if sys.platform != "win32":
+        pytest.skip("UI Automation is Windows-only")
+    listed = windows.list_windows().get("windows") or []
+    target = next((w for w in listed if w["width"] > 400 and w["height"] > 300
+                   and any(k in w["title"] for k in ("Chrome", "Edge"))), None)
+    if target is None:
+        pytest.skip("no Chromium window is open to measure against")
+    result = uia.inspect(target["title"])
+    assert result["ok"] is True, result
+    assert result["count"] > 0, "a readable window must not report zero controls"
+    assert not result.get("blind"), "this window exposes names, so blind would be a lie"
+    names = {c["name"] for c in result["controls"]}
+    assert names & {"Minimize", "Maximize", "Close", "Restore"}, sorted(names)[:10]

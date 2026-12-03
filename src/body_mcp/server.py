@@ -1226,8 +1226,10 @@ async def desktop_inspect(title: str = "") -> dict:
                             "(Qt/canvas/games do this) - use desktop_read_text to read it "
                             "and desktop_click_text to act"),
                 "data": {**result, "hint": "desktop_read_text / desktop_click_text"}}
+    shown = (f"{result['count']} of {result.get('elements_seen')} control(s)"
+             if result.get("truncated") else f"{result['count']} control(s)")
     return {"success": True,
-            "message": f"{result['count']} control(s) in {result['window']!r}",
+            "message": f"{shown} in {result['window']!r}",
             "data": result}
 
 

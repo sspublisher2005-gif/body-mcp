@@ -222,12 +222,14 @@ install anything:
 | Need | Built-in path | Cost here (1920x1080) |
 |---|---|---|
 | Read any app, including Qt/canvas/games | `Windows.Media.Ocr` via `powershell.exe` | ~2 s of OCR (≈7 s per call, cold) |
-| Find controls by name | UI Automation (`UIAutomationClient`) | 7-18 s per walk - it loads the .NET automation assemblies |
+| Find controls by name | UI Automation (`UIAutomationClient`) | ~3.6 s on a 3010-node Chromium window; ~1.5 s of that is loading PowerShell + the .NET automation assemblies |
 | Click text you can see | OCR word boxes + a real click | ~8 s |
-| Click a named control | UIA `Invoke` pattern, else a point click | 7-18 s |
+| Click a named control | UIA `Invoke` pattern, else a point click | ~4 s |
 
-`pywinauto` is **optional**: if it is installed it is used (faster, in-process); if
-not, the same Windows UI Automation is reached through `powershell.exe`. Tesseract is
+`pywinauto` is **optional**: if it is installed it is used, because it avoids a
+subprocess per call; if not, the same Windows UI Automation is reached through
+`powershell.exe`. I have measured only the subprocess path on this machine (pywinauto
+is not installed here), so this repo does not claim which is faster. Tesseract is
 **optional** for the same reason - it is only preferred when present.
 
 What the tools refuse to do, on purpose:
