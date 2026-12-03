@@ -1,17 +1,29 @@
 """Desktop hands: drive native Windows apps the way a human does.
 
 A person does not only use web pages - they click buttons in real windows, type into
-real fields, and move between apps. This module gives the agent the same reach,
-through **Windows UI Automation** (pywinauto): controls are found by their visible
-name, not by blind coordinates.
+real fields, and move between apps. This module gives the agent the same reach, in
+two layers:
+
+  1. **UI Automation** - controls found by their visible name, not blind
+     coordinates. `pywinauto` is used when it is installed; otherwise the same
+     Windows UI Automation is reached through `native.py` (no install at all).
+  2. **Text on screen** - many apps (Qt, canvas, games, some Electron builds)
+     expose no accessibility names, so `read_text` and `click_text` OCR the window
+     and act on what a human can actually read. On this machine that is also the
+     fast path: ~2 s, against 7-18 s for the .NET automation walk.
 
 Safety model (the same rules as the browser hands):
   - only windows the USER names may be touched (never "the topmost window"),
-  - window selection is precise: exact title first, then the foreground match -
-    two windows with the same title never get mixed up,
+  - window selection is precise: exact title first, then the foreground match,
   - reading a window's controls is allowed; clicking or typing needs the
     `desktop_control` permission (default: ask),
-  - clicks go through UI Automation's Invoke pattern - not blind coordinates,
+  - a control is only invoked on an EXACT name match; a partial match is reported
+    with the candidates instead of clicking the nearest guess,
+  - anything whose name looks destructive (close, quit, cancel, delete, sign out)
+    is refused unless the caller asked for it explicitly - a wrong guess must not
+    close the user's work,
+  - the window must really hold focus before a point is clicked, so a covered
+    window cannot swallow the click,
   - typing refuses sensitive-looking fields (password boxes),
   - nothing is screenshotted or stored: the window title and control names are the
     only things that leave the machine.
@@ -22,18 +34,82 @@ import contextlib
 import re
 import time
 
+from . import native, native_input
+
 MAX_CONTROLS = 200
 MAX_NAME = 120
+MAX_TEXT = 4000
 SENSITIVE_HINTS = ("password", "passwort", "secret", "pin", "otp", "credit card",
                     "card number", "cvv", "security code")
+# A click on one of these can destroy work. Never reached by a fuzzy match.
+DESTRUCTIVE = ("close", "quit", "exit", "cancel", "delete", "remove", "discard",
+               "don't save", "do not save", "sign out", "log out", "shut down",
+               "restart", "reset", "uninstall", "erase", "format")
+
+
+def _pywinauto_ok() -> bool:
+    try:
+        import pywinauto  # noqa: F401
+    except Exception:
+        return False
+    return True
+
+
+def _backend() -> str:
+    """Which UI layer actually works here: 'pywinauto', 'native' or 'none'."""
+    if _pywinauto_ok():
+        return "pywinauto"
+    if native.available():
+        return "native"
+    return "none"
+
+
+def _no_backend() -> dict:
+    return {"ok": False,
+            "reason": "no desktop UI layer is available: install pywinauto "
+                      "(`pip install pywinauto`) or run on Windows, where the built-in "
+                      "UI Automation is used without any install. The OCR path "
+                      "(desktop_read_text / desktop_click_text) needs neither."}
+
+
+def _destructive(name: str) -> bool:
+    lowered = (name or "").strip().lower()
+    return any(word in lowered for word in DESTRUCTIVE)
 
 
 def _desktop():
     try:
         from pywinauto import Desktop
     except Exception as exc:
-        raise RuntimeError(f"pywinauto is not installed ({exc}) - pip install pywinauto") from exc
+        raise RuntimeError(_no_backend()["reason"]) from exc
     return Desktop
+
+
+def _rect_of(title: str) -> dict | None:
+    """The exact window the user named, with its screen rectangle.
+
+    Exact title wins; otherwise the single containing match. Two windows that both
+    contain the needle are refused rather than guessed between.
+    """
+    from . import windows
+
+    listed = windows.list_windows()
+    if not listed.get("ok"):
+        return None
+    needle = (title or "").strip().lower()
+    if not needle:
+        return None
+    visible = [w for w in listed["windows"] if w["width"] > 8 and w["height"] > 8]
+    exact = [w for w in visible if w["title"].strip().lower() == needle]
+    partial = [w for w in visible if needle in w["title"].lower()]
+    if exact:
+        pick = exact[0]
+    elif len(partial) == 1:
+        pick = partial[0]
+    else:
+        return None
+    return {"title": pick["title"], "hwnd": pick["hwnd"],
+            "region": (pick["left"], pick["top"], pick["width"], pick["height"])}
 
 
 def _candidate_handles(title: str) -> list[int]:
@@ -119,8 +195,38 @@ def _find_control(window, name: str):
     return exact or partial
 
 
+def _native_inspect(title: str, timeout: float = 10.0) -> dict:
+    started = time.time()
+    result = native.uia("inspect", timeout=max(60.0, timeout + 30), title=title)
+    if not result.get("ok"):
+        return result
+    controls = []
+    for control in (result.get("controls") or [])[:MAX_CONTROLS]:
+        name = (control.get("name") or "")[:MAX_NAME]
+        controls.append({
+            "name": name,
+            "type": control.get("type") or "",
+            "enabled": bool(control.get("enabled")),
+            "visible": bool(control.get("width")),
+            "left": control.get("left"), "top": control.get("top"),
+            "width": control.get("width"), "height": control.get("height"),
+            "sensitive": any(hint in name.lower() for hint in SENSITIVE_HINTS),
+        })
+    out = {"ok": True, "window": result.get("window", ""),
+           "controls": controls, "count": len(controls),
+           "backend": "native", "ms": int((time.time() - started) * 1000)}
+    if result.get("blind"):
+        out["blind"] = True
+    return out
+
+
 def inspect(title: str, timeout: float = 10.0) -> dict:
     """List the named controls of a window (name, type, position, state)."""
+    backend = _backend()
+    if backend == "native":
+        return _native_inspect(title, timeout)
+    if backend == "none":
+        return _no_backend()
     try:
         window = _connect(title, timeout)
         controls = []
@@ -144,7 +250,7 @@ def inspect(title: str, timeout: float = 10.0) -> dict:
             if len(controls) >= MAX_CONTROLS:
                 break
         return {"ok": True, "window": _window_text(window), "controls": controls,
-                "count": len(controls)}
+                "count": len(controls), "backend": "pywinauto"}
     except RuntimeError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:
@@ -152,28 +258,52 @@ def inspect(title: str, timeout: float = 10.0) -> dict:
 
 
 def focus(title: str, timeout: float = 10.0) -> dict:
-    """Bring a named window to the front."""
-    try:
-        window = _connect(title, timeout)
+    """Bring a named window to the front (this DOES take the user's focus)."""
+    if _backend() == "pywinauto":
         try:
-            window.set_focus()
-        except Exception:
-            window.restore()
-            window.set_focus()
-        return {"ok": True, "focused": _window_text(window)}
-    except RuntimeError as exc:
-        return {"ok": False, "reason": str(exc)}
-    except Exception as exc:
-        return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+            window = _connect(title, timeout)
+            try:
+                window.set_focus()
+            except Exception:
+                window.restore()
+                window.set_focus()
+            return {"ok": True, "focused": _window_text(window), "backend": "pywinauto"}
+        except RuntimeError as exc:
+            return {"ok": False, "reason": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+    target = _rect_of(title)
+    if target is None:
+        return {"ok": False, "reason": f"no single visible window matches {title!r}"}
+    result = native_input.focus(target["hwnd"])
+    result["focused"] = target["title"]
+    result["backend"] = "native"
+    return result
 
 
-def click(title: str, name: str, timeout: float = 10.0) -> dict:
-    """Invoke a control by its visible name (never by coordinates)."""
+def click(title: str, name: str, timeout: float = 10.0,
+          confirm_destructive: bool = False) -> dict:
+    """Invoke a control by its visible name (never by a fuzzy match)."""
+    if _destructive(name) and not confirm_destructive:
+        return {"ok": False, "refused": "destructive",
+                "reason": f"{name!r} looks destructive (close/quit/cancel/delete/...). "
+                          "Nothing was clicked. If that is really what the user asked "
+                          "for, call again with confirm_destructive=true."}
+    backend = _backend()
+    if backend == "native":
+        return _native_click(title, name, timeout)
+    if backend == "none":
+        return _no_backend()
     try:
         window = _connect(title, timeout)
         matches = _find_control(window, name)
         if not matches:
             return {"ok": False, "reason": f"no control named {name!r} in that window"}
+        if not any(((m.element_info.name or "").strip().lower()
+                    == (name or "").strip().lower()) for m in matches):
+            return {"ok": False, "ambiguous": True,
+                    "reason": f"no control named exactly {name!r}",
+                    "candidates": [(m.element_info.name or "")[:MAX_NAME] for m in matches[:12]]}
         control = matches[0]
         try:
             control.invoke()
@@ -181,11 +311,46 @@ def click(title: str, name: str, timeout: float = 10.0) -> dict:
             control.click_input()
         time.sleep(0.2)
         return {"ok": True, "clicked": (control.element_info.name or name)[:MAX_NAME],
-                "window": _window_text(window)}
+                "window": _window_text(window), "backend": "pywinauto"}
     except RuntimeError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:
         return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def _native_click(title: str, name: str, timeout: float = 10.0) -> dict:
+    result = native.uia("click", timeout=max(60.0, timeout + 30), title=title,
+                        name=name, allow_partial=False)
+    if not result.get("ok"):
+        return result
+    result["backend"] = "native"
+    if result.get("how") != "point":
+        return result
+    # No Invoke pattern: this control only understands a real click. That takes the
+    # user's pointer, so it is gated on the user not working right now.
+    target = _rect_of(title)
+    if target is None:
+        return {"ok": False, "reason": f"no single visible window matches {title!r}"}
+    before = native_input.input_tick()
+    focused = native_input.focus(target["hwnd"])
+    if not focused.get("ok"):
+        return {"ok": False, "reason": "the window could not be brought to the front, so a "
+                                       "click could land on another app - nothing was clicked",
+                "detail": focused}
+    rect = result.get("rect") or {}
+    point = native_input.click(rect.get("left", 0) + rect.get("width", 0) // 2,
+                               rect.get("top", 0) + rect.get("height", 0) // 2)
+    if native_input.input_tick() != before:
+        return {"ok": False, "busy": True,
+                "reason": "the user touched the mouse or keyboard while this was running, "
+                          "so control was handed back - nothing more will be clicked",
+                "parallel_safe": False}
+    point["clicked"] = result.get("clicked")
+    point["how"] = "point"
+    point["backend"] = "native"
+    point["verification"] = ("UNCONFIRMED - the click was sent; read the window again "
+                             "to confirm the effect")
+    return point
 
 
 def type_text(title: str, name: str, text: str, timeout: float = 10.0) -> dict:
@@ -194,6 +359,22 @@ def type_text(title: str, name: str, text: str, timeout: float = 10.0) -> dict:
         return {"ok": False,
                 "reason": f"refusing to type into {name!r} - it looks like a password or "
                           "card field; the user must type those"}
+    backend = _backend()
+    if backend == "native":
+        result = native.uia("type", timeout=max(60.0, timeout + 30), title=title,
+                            name=name, text=text)
+        if not result.get("ok"):
+            return result
+        result["backend"] = "native"
+        if result.pop("needs_keys", False):
+            typed = native_input.type_text(text)
+            if not typed.get("ok"):
+                return typed
+            result["how"] = "keystrokes"
+            result["typed"] = len(text)
+        return result
+    if backend == "none":
+        return _no_backend()
     try:
         window = _connect(title, timeout)
         matches = _find_control(window, name)
@@ -209,8 +390,9 @@ def type_text(title: str, name: str, text: str, timeout: float = 10.0) -> dict:
         except Exception:
             control.type_keys(text, with_spaces=True, pause=0.03)
         time.sleep(0.3)
-        return {"ok": True, "typed": len(text), "into": (control.element_info.name or name)[:MAX_NAME],
-                "window": _window_text(window)}
+        return {"ok": True, "typed": len(text),
+                "into": (control.element_info.name or name)[:MAX_NAME],
+                "window": _window_text(window), "backend": "pywinauto"}
     except RuntimeError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:
@@ -219,6 +401,15 @@ def type_text(title: str, name: str, text: str, timeout: float = 10.0) -> dict:
 
 def read_value(title: str, name: str, timeout: float = 10.0) -> dict:
     """Read the current value of a named field (the verification step)."""
+    backend = _backend()
+    if backend == "native":
+        result = native.uia("read", timeout=max(60.0, timeout + 30), title=title, name=name)
+        if result.get("ok"):
+            result["value"] = (result.get("value") or "")[:500]
+            result["backend"] = "native"
+        return result
+    if backend == "none":
+        return _no_backend()
     try:
         window = _connect(title, timeout)
         matches = _find_control(window, name)
@@ -233,8 +424,117 @@ def read_value(title: str, name: str, timeout: float = 10.0) -> dict:
                 value = control.window_text()
             except Exception:
                 value = ""
-        return {"ok": True, "value": (value or "")[:500], "window": _window_text(window)}
+        return {"ok": True, "value": (value or "")[:500], "window": _window_text(window),
+                "backend": "pywinauto"}
     except RuntimeError as exc:
         return {"ok": False, "reason": str(exc)}
     except Exception as exc:
         return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
+
+
+def read_text(title: str, language: str = "eng") -> dict:
+    """Read one window by looking at it: OCR of just that window.
+
+    This is the path for apps UI Automation cannot see (Qt, canvas, games, some
+    Electron builds). It captures, reads and discards - nothing is written to disk
+    and the user's mouse and keyboard are not touched, so it can run while the user
+    keeps working.
+    """
+    from . import eyes, windows
+
+    target = _rect_of(title)
+    if target is None:
+        return {"ok": False,
+                "reason": f"no single visible window matches {title!r} - name more of "
+                          "its title, or list windows with body_windows"}
+    # OCR reads the pixels that are actually on screen: if another window covers the
+    # target, the text would belong to a different app. Refuse instead of mislabeling.
+    front = native_input.foreground()
+    if front and front != target["hwnd"]:
+        covering = next((w["title"] for w in windows.list_windows().get("windows", [])
+                         if w["hwnd"] == front), "")
+        return {"ok": False, "covered": True, "window": target["title"],
+                "reason": f"{target['title']!r} is not in front ({covering!r} is), so "
+                          "reading it would report another app's pixels",
+                "hint": "call desktop_focus first (that takes the user's focus), or use "
+                        "eyes_see_desktop to read the whole screen as it is"}
+    shot = eyes.capture_png(region=target["region"])
+    if not shot.get("ok"):
+        return {"ok": False, "reason": shot.get("reason")}
+    found = eyes.ocr_words(shot["png"], language=language)
+    if not found.get("ok"):
+        return {"ok": False, "reason": found.get("reason"),
+                "visible_words": found.get("visible_words"),
+                "provider": found.get("provider")}
+    text = found.get("text") or ""
+    return {"ok": True, "window": target["title"], "text": text[:MAX_TEXT],
+            "truncated": len(text) > MAX_TEXT,
+            "words": len(found.get("words") or []),
+            "provider": found.get("provider"), "language": found.get("language"),
+            "ms": found.get("duration_ms"), "capture": shot.get("region"),
+            "method": "ocr", "parallel_safe": True,
+            "note": "read from the screen; no click, no keystroke, nothing stored"}
+
+
+def click_text(title: str, text: str, occurrence: int = 1, language: str = "eng",
+               confirm_destructive: bool = False) -> dict:
+    """Click text you can see in a window, by reading it first.
+
+    The universal fallback: works on any app a human can read, including the ones
+    with no accessibility tree. Two rules keep it safe:
+      - the window must hold focus, otherwise the click is refused (it would land on
+        whatever is on top),
+      - if the user touches the mouse or keyboard anywhere in that time, the click is
+        abandoned and control is handed back.
+    Text that looks destructive needs `confirm_destructive`.
+    """
+    from . import eyes
+    from .ocr.locate import locate
+
+    if _destructive(text) and not confirm_destructive:
+        return {"ok": False, "refused": "destructive",
+                "reason": f"{text!r} looks destructive (close/quit/cancel/delete/...). "
+                          "Nothing was clicked. If that is really what the user asked "
+                          "for, call again with confirm_destructive=true."}
+    target = _rect_of(title)
+    if target is None:
+        return {"ok": False,
+                "reason": f"no single visible window matches {title!r} - name more of "
+                          "its title, or list windows with body_windows"}
+    before = native_input.input_tick()
+    focused = native_input.focus(target["hwnd"])
+    if not focused.get("ok"):
+        return {"ok": False,
+                "reason": "the window could not be brought to the front, so a click could "
+                          "land on another app - nothing was clicked",
+                "detail": focused}
+    shot = eyes.capture_png(region=target["region"])
+    if not shot.get("ok"):
+        return {"ok": False, "reason": shot.get("reason")}
+    found = eyes.ocr_words(shot["png"], language=language)
+    if not found.get("ok"):
+        return {"ok": False, "reason": found.get("reason"),
+                "provider": found.get("provider")}
+    hit = locate(found.get("words") or [], text, occurrence)
+    if not hit.get("ok"):
+        return {"ok": False, "reason": hit.get("reason"), "window": target["title"],
+                "visible_words": hit.get("visible_words"),
+                "hint": "read the window first with desktop_read_text to see exact wording"}
+    left, top, width, height = target["region"]
+    x, y = left + hit["x"], top + hit["y"]
+    if not (left <= x < left + width and top <= y < top + height):
+        return {"ok": False, "reason": "the match resolved outside the window - refused"}
+    if native_input.input_tick() != before:
+        return {"ok": False, "busy": True,
+                "reason": "the user touched the mouse or keyboard while this was running; "
+                          "the click was abandoned to leave their work alone",
+                "parallel_safe": False}
+    clicked = native_input.click(x, y)
+    if not clicked.get("ok"):
+        return clicked
+    return {"ok": True, "clicked": hit["text"], "point": [x, y],
+            "window": target["title"], "matches": hit.get("matches"),
+            "exact": hit.get("exact"), "method": "ocr+point", "parallel_safe": False,
+            "verification": ("UNCONFIRMED - the click was sent; read the window again "
+                             "to confirm it did what you meant")}
+

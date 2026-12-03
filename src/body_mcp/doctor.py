@@ -202,18 +202,55 @@ def _check_ocr() -> None:
     from .config import tesseract_cmd
 
     cmd = tesseract_cmd()
-    if not cmd:
-        _add("ocr", WARN, "Tesseract OCR not found",
-             "desktop OCR is unavailable (browser eyes still work)",
-             r"winget install -e --id UB-Mannheim.TesseractOCR")
+    if cmd:
+        try:
+            out = subprocess.run([cmd, "--version"], capture_output=True, text=True,
+                                 timeout=10)
+            ver = (out.stdout or out.stderr or "").strip().splitlines()[0]
+            _add("ocr", OK, f"Tesseract: {cmd} - {ver}")
+            return
+        except Exception as exc:
+            _add("ocr", WARN, f"{cmd} exists but did not run: {exc}",
+                 "Tesseract may fail; the built-in Windows OCR is tried next",
+                 "run 'tesseract --version' manually")
+            return
+    # No Tesseract is not a failure on Windows: the OS has its own OCR engine.
+    from .ocr import PROVIDERS
+
+    builtin = PROVIDERS["windows"].available()
+    if builtin.get("available"):
+        _add("ocr", OK,
+             f"Windows built-in OCR (Windows.Media.Ocr) - "
+             f"{', '.join(builtin.get('languages') or [])[:60]}; no install needed")
         return
-    try:
-        out = subprocess.run([cmd, "--version"], capture_output=True, text=True, timeout=10)
-        ver = (out.stdout or out.stderr or "").strip().splitlines()[0]
-        _add("ocr", OK, f"{cmd} - {ver}")
-    except Exception as exc:
-        _add("ocr", WARN, f"{cmd} exists but did not run: {exc}",
-             "desktop OCR may fail", "run 'tesseract --version' manually")
+    _add("ocr", WARN, builtin.get("reason") or "no OCR engine is installed",
+         "desktop OCR is unavailable (browser eyes still work)",
+         builtin.get("install")
+         or r"winget install -e --id UB-Mannheim.TesseractOCR")
+
+
+def _check_desktop_ui() -> None:
+    """Which desktop UI layer works: pywinauto, Windows' own UI Automation, or none."""
+    from . import native, uia
+
+    backend = uia._backend()
+    if backend == "pywinauto":
+        _add("desktop-ui", OK, "pywinauto (UI Automation in-process)")
+        return
+    if backend == "native":
+        probe = native.probe(timeout=30)
+        if probe.get("ok"):
+            _add("desktop-ui", OK,
+                 "Windows built-in UI Automation (no install); slow path ~10 s, the "
+                 "OCR path (desktop_read_text) is faster")
+        else:
+            _add("desktop-ui", WARN, f"UI Automation did not answer: {probe.get('reason')}",
+                 "desktop_inspect/click fall back to OCR text only",
+                 "pip install pywinauto (optional)")
+        return
+    _add("desktop-ui", WARN, "no desktop UI layer (this is not Windows)",
+         "native app control is unavailable; browser eyes still work",
+         "pip install pywinauto, or run on Windows")
 
 
 def _check_audio() -> None:
@@ -312,7 +349,8 @@ def _check_local_worker() -> None:
 def run_checks() -> list[dict]:
     FINDINGS.clear()
     for fn in (_check_runtime, _check_package, _check_mcp_sdk, _check_config,
-               _check_playwright, _check_current_browser, _check_ocr, _check_audio,
+               _check_playwright, _check_current_browser, _check_ocr, _check_desktop_ui,
+               _check_audio,
                _check_agents, _check_tts, _check_local_worker):
         try:
             fn()

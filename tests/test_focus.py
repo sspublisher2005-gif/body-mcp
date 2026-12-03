@@ -33,7 +33,7 @@ def test_focus_widens_and_restores_the_list():
             return core, wide, browser, back
 
     core, wide, browser, back = asyncio.run(flow())
-    assert wide == 86
+    assert wide == 88
     assert core == back == len(focus.CORE)
     assert core < browser < wide, (core, browser, wide)
     assert focus.current() == "core"

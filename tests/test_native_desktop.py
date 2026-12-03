@@ -1,0 +1,196 @@
+"""The zero-install desktop path: Windows OCR, word-box clicking, honest refusals.
+
+These tests never touch the real screen, the real cursor or a real window: every
+side effect is replaced. What they prove is the part that was broken - the body
+either works with no install, or says exactly why it cannot.
+"""
+from __future__ import annotations
+
+import asyncio
+
+from body_mcp import eyes, native_input, ocr, server, uia, windows
+from body_mcp.ocr.locate import locate
+
+
+def _words(*rows):
+    """(line, text, left, top, width, height) -> OCR word boxes."""
+    return [{"text": text, "line": line, "left": left, "top": top,
+             "width": width, "height": height}
+            for line, text, left, top, width, height in rows]
+
+
+def test_windows_ocr_is_registered_and_ordered_before_installed_engines():
+    assert "windows" in ocr.PROVIDERS
+    order = ocr.DEFAULT_ORDER
+    assert order.index("windows") < order.index("rapidocr")
+    info = ocr.PROVIDERS["windows"].available()
+    assert info["provider"] == "windows"
+    assert "path" in info
+    if not info["available"]:
+        assert info["reason"], "an unavailable engine must say why"
+
+
+def test_locate_prefers_an_exact_line_over_a_containing_one():
+    words = _words(("0", "File", 10, 10, 40, 20),
+                   ("1", "File", 200, 100, 30, 20),
+                   ("1", "menu", 235, 100, 45, 20))
+    hit = locate(words, "File")
+    assert hit["ok"] is True
+    assert hit["exact"] is True
+    assert (hit["x"], hit["y"]) == (30, 20)  # centre of the exact "File" word
+
+
+def test_locate_click_point_lands_inside_the_matched_box():
+    words = _words(("0", "Open", 100, 50, 60, 24))
+    hit = locate(words, "open")
+    assert hit["ok"] is True
+    assert 100 <= hit["x"] <= 160
+    assert 50 <= hit["y"] <= 74
+
+
+def test_locate_can_pick_a_later_occurrence():
+    words = _words(("0", "Save", 10, 10, 40, 20),
+                   ("1", "Save", 10, 60, 40, 20))
+    first = locate(words, "Save", occurrence=1)
+    second = locate(words, "Save", occurrence=2)
+    assert first["y"] < second["y"]
+
+
+def test_a_miss_lists_what_was_actually_readable():
+    hit = locate(_words(("0", "Cancel", 5, 5, 50, 20)), "Deploy")
+    assert hit["ok"] is False
+    assert "Cancel" in hit["visible_words"]
+    assert "Deploy" in hit["reason"]
+
+
+def test_ocr_words_refuses_an_engine_without_positions(monkeypatch):
+    class NoBoxes:
+        name = "flat"
+
+        def recognize(self, png, language="eng"):
+            from body_mcp.ocr.base import OcrResult
+
+            return OcrResult(text="hello", provider="flat")
+
+    monkeypatch.setattr(eyes, "get_provider", lambda name=None: (NoBoxes(), {}))
+    result = eyes.ocr_words(b"png")
+    assert result["ok"] is False
+    assert "word positions" in result["reason"]
+
+
+def test_backend_is_native_when_pywinauto_is_absent(monkeypatch):
+    monkeypatch.setattr(uia, "_pywinauto_ok", lambda: False)
+    monkeypatch.setattr(uia.native, "available", lambda: True)
+    assert uia._backend() == "native"
+
+
+def test_no_desktop_layer_reports_both_remedies(monkeypatch):
+    monkeypatch.setattr(uia, "_pywinauto_ok", lambda: False)
+    monkeypatch.setattr(uia.native, "available", lambda: False)
+    assert uia._backend() == "none"
+    result = uia.inspect("anything")
+    assert result["ok"] is False
+    assert "pywinauto" in result["reason"]
+    assert "desktop_read_text" in result["reason"]
+
+
+def test_an_ambiguous_title_is_refused_not_guessed(monkeypatch):
+    def fake_list():
+        return {"ok": True, "windows": [
+            {"hwnd": 1, "title": "Studio - Project A", "left": 0, "top": 0,
+             "width": 800, "height": 600},
+            {"hwnd": 2, "title": "Studio - Project B", "left": 0, "top": 0,
+             "width": 800, "height": 600},
+        ], "count": 2}
+
+    monkeypatch.setattr(windows, "list_windows", fake_list)
+    assert uia._rect_of("Studio") is None            # two candidates: ask again
+    assert uia._rect_of("Studio - Project B")["hwnd"] == 2   # exact wins
+
+
+def test_a_destructive_control_is_refused_without_confirmation():
+    result = uia.click("Some App", "Close")
+    assert result["ok"] is False
+    assert result["refused"] == "destructive"
+    assert "confirm_destructive" in result["reason"]
+
+
+def test_read_text_refuses_a_covered_window(monkeypatch):
+    monkeypatch.setattr(uia, "_rect_of",
+                        lambda title: {"title": title, "hwnd": 10,
+                                       "region": (0, 0, 300, 200)})
+    monkeypatch.setattr(windows, "list_windows",
+                        lambda: {"ok": True, "windows": [
+                            {"hwnd": 99, "title": "Something Else", "left": 0, "top": 0,
+                             "width": 300, "height": 200}], "count": 1})
+    monkeypatch.setattr(native_input, "foreground", lambda: 99)
+    result = uia.read_text("Target")
+    assert result["ok"] is False
+    assert result["covered"] is True
+    assert "Something Else" in result["reason"]
+
+
+def test_click_text_hands_control_back_if_the_user_starts_typing(monkeypatch):
+    ticks = iter([100, 101])  # the user touched the keyboard during the read
+    monkeypatch.setattr(uia, "_rect_of",
+                        lambda title: {"title": title, "hwnd": 10,
+                                       "region": (0, 0, 400, 300)})
+    monkeypatch.setattr(uia.native_input, "input_tick", lambda: next(ticks))
+    monkeypatch.setattr(uia.native_input, "focus", lambda hwnd: {"ok": True})
+    monkeypatch.setattr(eyes, "capture_png",
+                        lambda **kwargs: {"ok": True, "png": b"png", "region": {}})
+    monkeypatch.setattr(eyes, "ocr_words",
+                        lambda png, language="eng": {"ok": True, "provider": "windows",
+                                                     "words": _words(("0", "Run", 10, 10,
+                                                                      40, 20))})
+    clicked = []
+    monkeypatch.setattr(uia.native_input, "click",
+                        lambda x, y: clicked.append((x, y)) or {"ok": True})
+    result = uia.click_text("Target", "Run")
+    assert result["ok"] is False
+    assert result["busy"] is True
+    assert clicked == []  # nothing was clicked behind the user's back
+
+
+def test_click_text_reports_unconfirmed_after_a_real_click(monkeypatch):
+    monkeypatch.setattr(uia, "_rect_of",
+                        lambda title: {"title": title, "hwnd": 10,
+                                       "region": (100, 200, 400, 300)})
+    monkeypatch.setattr(uia.native_input, "input_tick", lambda: 7)
+    monkeypatch.setattr(uia.native_input, "focus", lambda hwnd: {"ok": True})
+    monkeypatch.setattr(eyes, "capture_png",
+                        lambda **kwargs: {"ok": True, "png": b"png", "region": {}})
+    monkeypatch.setattr(eyes, "ocr_words",
+                        lambda png, language="eng": {"ok": True, "provider": "windows",
+                                                     "words": _words(("0", "Play", 10, 10,
+                                                                      40, 20))})
+    monkeypatch.setattr(uia.native_input, "click",
+                        lambda x, y: {"ok": True, "x": x, "y": y})
+    result = uia.click_text("Target", "Play")
+    assert result["ok"] is True
+    assert result["point"] == [130, 220]          # region offset + box centre
+    assert "UNCONFIRMED" in result["verification"]
+    assert result["parallel_safe"] is False
+
+
+def test_destructive_text_is_refused_before_reading_the_screen():
+    result = uia.click_text("Some App", "Delete")
+    assert result["ok"] is False
+    assert result["refused"] == "destructive"
+
+
+def test_the_new_tools_are_registered_and_need_consent():
+    assert server.TOOL_COUNT == 88
+    listed = asyncio.run(server.mcp.list_tools())
+    names = {tool.name for tool in listed}
+    assert {"desktop_read_text", "desktop_click_text"} <= names
+    denied = asyncio.run(server.desktop_click_text(title="App", text="Delete"))
+    assert denied["success"] is False
+    assert denied["data"]["permission"] == "ask"
+
+
+def test_permission_denial_does_not_fall_through_to_the_screen(monkeypatch):
+    called = []
+    monkeypatch.setattr(uia, "click_text", lambda *a, **k: called.append(a) or {"ok": True})
+    asyncio.run(server.desktop_click_text(title="App", text="Run"))
+    assert called == []

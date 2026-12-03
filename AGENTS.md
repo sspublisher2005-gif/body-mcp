@@ -93,7 +93,7 @@ different safe source and say which one actually answered.
 
 ## Before the loop
 
-Call `body_capabilities()` once. The default view lists **45 of 86** tools (~29 KB of schema instead of ~55 KB) and includes every tool the manifest names. `body_focus(...)` narrows it, but clients that fix their tool list at connect cannot call hidden tools - reconnect instead. `body_tool_search` searches all 86. It is the body's self-description on this machine: what works, what is blocked, and when to use each tool group. If a body tool can do it, do **not** reach for webfetch/websearch.
+Call `body_capabilities()` once. The default view lists **47 of 88** tools (~29 KB of schema instead of ~55 KB) and includes every tool the manifest names. `body_focus(...)` narrows it, but clients that fix their tool list at connect cannot call hidden tools - reconnect instead. `body_tool_search` searches all 88. It is the body's self-description on this machine: what works, what is blocked, and when to use each tool group. If a body tool can do it, do **not** reach for webfetch/websearch.
 
 ## The loop, always (this is the whole job)
 

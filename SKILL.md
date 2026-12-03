@@ -15,7 +15,7 @@ automatic instead of something the agent has to remember.
 
 **If the body can do it, use the body — not webfetch, not websearch, not raw shell.**
 
-Call `body_capabilities()` first. The default view lists **45 of 86** tools (~29 KB of schema instead of ~55 KB) and includes every tool the manifest names. Call `body_focus("browser"|"windows-desktop"|"research"|"core")` to narrow it - but clients that fix their tool list at connect cannot call hidden tools, so reconnect instead. `body_tool_search(query)` searches all 86. `body_capabilities()` is the only self-description you need: what works on this machine, what is blocked, and when to use each tool group.
+Call `body_capabilities()` first. The default view lists **47 of 88** tools (~29 KB of schema instead of ~55 KB) and includes every tool the manifest names. Call `body_focus("browser"|"windows-desktop"|"research"|"core")` to narrow it - but clients that fix their tool list at connect cannot call hidden tools, so reconnect instead. `body_tool_search(query)` searches all 88. `body_capabilities()` is the only self-description you need: what works on this machine, what is blocked, and when to use each tool group.
 
 ## The loop (never skip a step)
 

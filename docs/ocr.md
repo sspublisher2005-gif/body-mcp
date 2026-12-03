@@ -12,8 +12,18 @@ OCR is a **provider**, not a hard-coded dependency (`src/body_mcp/ocr/`):
 
 | Provider | Licence | Default? | Notes |
 |---|---|---|---|
-| `tesseract` | Apache-2.0 | **yes** | small, offline, fast; `tessdata_fast` models |
+| `tesseract` | Apache-2.0 | preferred when installed | small, offline, fast; `tessdata_fast` models |
+| `windows` | OS component | **yes on Windows** | `Windows.Media.Ocr` through `powershell.exe`; nothing to install; returns word boxes so text can be clicked |
 | `rapidocr` | Apache-2.0 | no | optional alternative; install with `pip install -e ".[ocr-rapid]"` |
+
+Order: Tesseract if present, then the built-in Windows engine, then RapidOCR. On a
+stock Windows machine the built-in engine means **no OCR install is required at all**;
+it needs a language pack with the OCR feature, and when that is missing the tool
+returns the exact Settings path instead of a stack trace.
+
+The built-in engine also reports a **bounding box per word**, which is what
+`desktop_read_text` / `desktop_click_text` use to act on apps that expose no
+accessibility tree (Qt, canvas, games).
 
 Discovery order for Tesseract (first hit wins):
 

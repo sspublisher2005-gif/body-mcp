@@ -134,7 +134,7 @@ mcp = BodyMCPServer(
     ),
 )
 
-TOOL_COUNT = 86
+TOOL_COUNT = 88
 
 
 async def _registered_tool_count() -> int:
@@ -1219,21 +1219,31 @@ async def desktop_inspect(title: str = "") -> dict:
                 "data": {}}
     result = await anyio.to_thread.run_sync(lambda: uia.inspect(title))
     if not result.get("ok"):
-        return {"success": False, "message": result.get("reason"), "data": {}}
+        return {"success": False, "message": result.get("reason"), "data": result}
+    if result.get("blind"):
+        return {"success": True,
+                "message": (f"{result.get('window')!r} exposes NO accessibility names "
+                            "(Qt/canvas/games do this) - use desktop_read_text to read it "
+                            "and desktop_click_text to act"),
+                "data": {**result, "hint": "desktop_read_text / desktop_click_text"}}
     return {"success": True,
             "message": f"{result['count']} control(s) in {result['window']!r}",
-            "data": {"window": result["window"], "controls": result["controls"]}}
+            "data": result}
 
 
 @mcp.tool()
-async def desktop_click(title: str, control: str) -> dict:
-    """Click a control in a native Windows window, by its visible name.
+async def desktop_click(title: str, control: str, confirm_destructive: bool = False) -> dict:
+    """Click a control in a native window, by its visible name.
 
-    Uses UI Automation's Invoke pattern - not blind coordinates - so nothing is
-    clicked by accident. Needs the desktop_control permission (default: ask)."""
+    Only an EXACT name match is invoked; a near match is reported with its
+    candidates instead of clicking the closest guess. Anything that looks
+    destructive (close/quit/cancel/delete/sign out) is refused unless
+    confirm_destructive is true. Needs desktop_control (default: ask)."""
     allowed = await permissions.authorize(
         "desktop_control", tool="desktop_click", target=f"{title[:40]}/{control[:40]}",
-        risk="high", action=f"click {control!r} in the window {title!r}")
+        risk="high",
+        action=(f"click {control!r} in the window {title!r}"
+                + (" (CONFIRMED DESTRUCTIVE)" if confirm_destructive else "")))
     if not allowed.allowed:
         permissions.record_audit("desktop_click", "desktop_control", allowed.decision,
                                  f"{title[:40]}/{control[:40]}")
@@ -1241,9 +1251,10 @@ async def desktop_click(title: str, control: str) -> dict:
                                                  f"{title[:40]}/{control[:40]}")
         return {"success": False, "message": allowed.message,
                 "data": {"permission": allowed.decision, "required_action": spec}}
-    result = await anyio.to_thread.run_sync(lambda: uia.click(title, control))
+    result = await anyio.to_thread.run_sync(
+        lambda: uia.click(title, control, confirm_destructive=confirm_destructive))
     if not result.get("ok"):
-        return {"success": False, "message": result.get("reason"), "data": {}}
+        return {"success": False, "message": result.get("reason"), "data": result}
     return {"success": True, "message": f"clicked {result.get('clicked')!r} in "
                                         f"{result.get('window')!r}",
             "data": result}
@@ -1286,6 +1297,63 @@ async def desktop_read_value(title: str, control: str) -> dict:
     if not result.get("ok"):
         return {"success": False, "message": result.get("reason"), "data": {}}
     return {"success": True, "message": f"value: {result.get('value')!r}", "data": result}
+
+
+@mcp.tool()
+async def desktop_read_text(title: str, language: str = "eng") -> dict:
+    """Read a native window by LOOKING at it (OCR), for apps with no UI tree.
+
+    Qt, canvas, game and some Electron apps expose no accessibility names, so
+    desktop_inspect finds nothing. This captures just that window, reads its text
+    and discards the image. It does not move the mouse or type, so the user can
+    keep working. The window must be in front, otherwise the pixels belong to
+    another app and the call is refused."""
+    allowed = permissions.check("desktop_capture", tool="desktop_read_text",
+                                target=title[:60], risk="low",
+                                action="read a window's visible text")
+    if not allowed.allowed:
+        return {"success": False, "message": allowed.message,
+                "data": {"permission": allowed.decision}}
+    if not title:
+        return {"success": False, "message": "name the window first", "data": {}}
+    result = await anyio.to_thread.run_sync(lambda: uia.read_text(title, language))
+    if not result.get("ok"):
+        return {"success": False, "message": result.get("reason"), "data": result}
+    return {"success": True,
+            "message": f"read {result.get('words')} word(s) from {result.get('window')!r}",
+            "data": result}
+
+
+@mcp.tool()
+async def desktop_click_text(title: str, text: str, occurrence: int = 1,
+                             language: str = "eng",
+                             confirm_destructive: bool = False) -> dict:
+    """Click text you can SEE in a native window - the universal fallback.
+
+    For apps with no accessibility tree (Qt/canvas/games), this reads the window,
+    finds the requested text and clicks it. The window must hold focus, and if the
+    user touches the mouse or keyboard while it is working the click is abandoned
+    and control is handed back. Reports UNCONFIRMED: read the window again to prove
+    the effect. Needs desktop_control (default: ask)."""
+    allowed = await permissions.authorize(
+        "desktop_control", tool="desktop_click_text",
+        target=f"{title[:40]}/{text[:40]}", risk="high",
+        action=(f"click the text {text!r} in the window {title!r}"
+                + (" (CONFIRMED DESTRUCTIVE)" if confirm_destructive else "")))
+    if not allowed.allowed:
+        permissions.record_audit("desktop_click_text", "desktop_control", allowed.decision,
+                                 f"{title[:40]}/{text[:40]}")
+        spec = permissions.required_action_spec("desktop_click_text", "desktop_control",
+                                                 f"{title[:40]}/{text[:40]}")
+        return {"success": False, "message": allowed.message,
+                "data": {"permission": allowed.decision, "required_action": spec}}
+    result = await anyio.to_thread.run_sync(
+        lambda: uia.click_text(title, text, occurrence, language, confirm_destructive))
+    if not result.get("ok"):
+        return {"success": False, "message": result.get("reason"), "data": result}
+    return {"success": True,
+            "message": (f"clicked {result.get('clicked')!r} - {result.get('verification')}"),
+            "data": result}
 
 
 @mcp.tool()

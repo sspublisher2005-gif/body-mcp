@@ -8,12 +8,16 @@ from __future__ import annotations
 from .base import OcrProvider, OcrResult
 from .rapidocr import RapidOcrProvider
 from .tesseract import TesseractProvider
+from .windows import WindowsOcrProvider
 
 PROVIDERS: dict[str, OcrProvider] = {
     "tesseract": TesseractProvider(),
+    "windows": WindowsOcrProvider(),
     "rapidocr": RapidOcrProvider(),
 }
-DEFAULT_ORDER = ("tesseract", "rapidocr")
+# Windows' own engine sits second: if Tesseract is installed it is faster, but the
+# built-in one needs no install at all, so nothing has to be downloaded to see.
+DEFAULT_ORDER = ("tesseract", "windows", "rapidocr")
 
 
 def providers() -> list[dict]:

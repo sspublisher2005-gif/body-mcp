@@ -25,6 +25,9 @@ class OcrResult:
     duration_ms: int = 0
     lines: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Per-word boxes when the engine reports them (Windows does, Tesseract may not).
+    # Each: {text, line, left, top, width, height} in captured-image pixels.
+    words: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {"text": self.text, "provider": self.provider, "language": self.language,

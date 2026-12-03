@@ -163,5 +163,28 @@ def ocr_text(png_bytes: bytes, language: str = "eng", provider_name: str | None 
             "lines": result.lines, "warnings": result.warnings}
 
 
+def ocr_words(png_bytes: bytes, language: str = "eng",
+              provider_name: str | None = None) -> dict:
+    """OCR an in-memory PNG and keep the word boxes (the hands click those boxes).
+
+    A provider that cannot report positions is not silently accepted: the caller
+    gets ok=False and the reason, because a click needs coordinates.
+    """
+    provider, info = get_provider(provider_name)
+    if provider is None:
+        return {"ok": False, "reason": info.get("reason"), "text": "", "words": [],
+                "provider": None, "visible_words": []}
+    result = provider.recognize(png_bytes, language=language)
+    if not result.words:
+        return {"ok": False, "words": [], "text": result.text,
+                "provider": result.provider, "language": result.language,
+                "reason": f"the {result.provider} engine did not report word positions, "
+                          "so click-by-text cannot place a click",
+                "visible_words": [word.get("text") for word in result.words][:40]}
+    return {"ok": True, "words": result.words, "text": result.text,
+            "provider": result.provider, "language": result.language,
+            "duration_ms": result.duration_ms, "warnings": result.warnings}
+
+
 def env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")

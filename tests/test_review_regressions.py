@@ -164,6 +164,6 @@ def test_body_focus_requires_an_explicit_mode():
 def test_body_status_distinguishes_registered_from_visible():
     # Bug #5: four conflicting counts. The status now states both plus the focus.
     s = asyncio.run(server.body_status())["data"]["server"]
-    assert s["tools_registered"] == 86
+    assert s["tools_registered"] == 88
     assert s["tools_in_your_view"] == len(asyncio.run(server.mcp.list_tools()))
     assert s["focus"] == "core"

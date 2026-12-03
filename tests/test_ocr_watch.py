@@ -24,6 +24,7 @@ def test_get_provider_refuses_when_nothing_is_installed(monkeypatch):
 
     monkeypatch.setitem(ocr.PROVIDERS, "tesseract", Stub("not installed"))
     monkeypatch.setitem(ocr.PROVIDERS, "rapidocr", Stub("not installed"))
+    monkeypatch.setitem(ocr.PROVIDERS, "windows", Stub("not available"))
     provider, info = ocr.get_provider()
     assert provider is None
     assert "installed" in info["reason"]

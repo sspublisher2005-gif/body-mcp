@@ -34,7 +34,7 @@ you → coding agent (brain) → MCP / permissions gate → Body-MCP (body) → 
 | 🎬 Research video | esearch_video\, esearch_youtube_search\ | Read a video's metadata, chapters and OFFICIAL captions (the audio, no model download); find reference videos |
 | 🧠 Workflow | \ody_workflow_start\, \ody_workflow_note\, \ody_workflow_report\, \ody_lessons\ | The ledger of EYES->BRAIN->HANDS->VERIFY, and what we learned from failures |
 | 🖥 Console | `body_console_start`, `body_console_stop` | Optional local activity view (loopback + token): real task timeline, cancel and disconnect |
-| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; `body_focus("browser"\|"windows-desktop"\|"research")` widens the default ~17-tool core view to the role you need, or shows all 86 (hidden tools stay callable). An agent that skips them falls back to webfetch |
+| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; `body_focus("browser"\|"windows-desktop"\|"research")` widens the default ~17-tool core view to the role you need, or shows all 88 (hidden tools stay callable). An agent that skips them falls back to webfetch |
 | 🩺 Health | `body_status`, `body_events`, `body_cancel`, `body_profile`, `body_models`, `body_recommend`, `body_voice_engines` | Capability states, live event stream, cancellation, system inventory, backend catalogue, a dry-run recommendation and the available speech engines |
 | 🔊 Voice out | `body_speak`, `body_stop_speaking` | Optional Read Aloud with the built-in Windows voice (no download, no network) |
 
@@ -214,6 +214,55 @@ The transcript comes back as editable text, with the fragments that were recogni
 low confidence listed separately so you can ask the user to confirm them. Raw audio stays
 in memory and is zeroed after use.
 
+## Native desktop: eyes and hands with nothing to install
+
+Windows already ships both halves, so Body-MCP uses them instead of asking you to
+install anything:
+
+| Need | Built-in path | Cost here (1920x1080) |
+|---|---|---|
+| Read any app, including Qt/canvas/games | `Windows.Media.Ocr` via `powershell.exe` | ~2 s of OCR (≈7 s per call, cold) |
+| Find controls by name | UI Automation (`UIAutomationClient`) | 7-18 s per walk - it loads the .NET automation assemblies |
+| Click text you can see | OCR word boxes + a real click | ~8 s |
+| Click a named control | UIA `Invoke` pattern, else a point click | 7-18 s |
+
+`pywinauto` is **optional**: if it is installed it is used (faster, in-process); if
+not, the same Windows UI Automation is reached through `powershell.exe`. Tesseract is
+**optional** for the same reason - it is only preferred when present.
+
+What the tools refuse to do, on purpose:
+
+* invoke a control whose name is only a *partial* match - you get the candidates instead;
+* click anything that looks destructive (`close`, `quit`, `cancel`, `delete`, `sign out`)
+  unless you pass `confirm_destructive=true`;
+* click when the target window is not in front (the click would land on another app);
+* read a window that is covered - that text belongs to a different app, so it refuses
+  instead of mislabeling it;
+* type into a password-like field.
+
+Typical loop on an app with no accessibility tree:
+
+```
+desktop_read_text("PROJECT.rbxlx - Roblox Studio")   # what the screen says
+desktop_click_text("PROJECT.rbxlx - Roblox Studio", "Plugins")
+desktop_read_text("PROJECT.rbxlx - Roblox Studio")   # prove it changed
+```
+
+### Working in parallel with you
+
+One cursor and one keyboard exist, so the honest split is:
+
+* **runs while you keep working** - `eyes_see_browser`, `eyes_see_desktop`,
+  `desktop_read_text`, `desktop_inspect`, `body_windows`, `research_*`, `memory_*`;
+* **takes the mouse or keyboard** - `hands_click`, `hands_type`, `desktop_click`,
+  `desktop_click_text`, `desktop_type`. These `SetForegroundWindow` and then click.
+
+The input tools watch the real input queue: if you touch the mouse or keyboard while a
+click is being set up, the click is abandoned and control goes back to you. They never
+retry behind your back, and every click reports `UNCONFIRMED` until you read the screen
+again. A truly isolated session (a second desktop/VM) is not attempted - it needs
+admin rights and a second login, and Body-MCP does not install or configure that.
+
 ## Live desktop OCR
 
 ```powershell
@@ -225,8 +274,9 @@ python scripts\acceptance_desktop.py      # real window -> real capture -> real 
   sampled and OCR'd **only when the frame changed**, in a worker thread, with the sampling
   interval growing automatically when memory is tight. `desktop_watch_read()` returns the
   latest observation; `desktop_watch_stop()` ends it.
-* The OCR engine is discovered, never assumed: Tesseract by default (a packaged release
-  may bundle it), RapidOCR optional. Without an engine you get the exact install command.
+* The OCR engine is discovered, never assumed: the built-in Windows engine
+  (`Windows.Media.Ocr`, no install) is used when Tesseract is absent; RapidOCR optional.
+  Without any engine you get the exact install command or the exact Settings path.
 * Screen content is returned on request and never written to disk, the audit log or memory.
 
 Details, licences and the platform status: `docs/ocr.md`.

@@ -30,7 +30,7 @@ def expected_tools():
         "body_speak", "body_stop_speaking", "body_voice_engines", "body_windows",
         "browser_bridge", "body_open_external", "research_video",
         "body_consent_grant", "body_consent_revoke", "body_consent_list",
-        "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
+        "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value", "desktop_read_text", "desktop_click_text",
         "research_youtube_search",
         "research_sources", "research_source", "reflex_interview",
         "body_task_start", "body_task_status", "body_task_cancel",

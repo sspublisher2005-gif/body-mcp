@@ -173,7 +173,7 @@ def test_every_tool_callable_over_real_stdio():
         _rpc(proc, lines, 3, "tools/call", {"name": "body_focus", "arguments": {"mode": "all"}})
         listed = _rpc(proc, lines, 4, "tools/list")
         names = [t["name"] for t in listed["result"]["tools"]]
-        assert len(names) == 86, len(names)
+        assert len(names) == 88, len(names)
 
         failures = []
         called = 0

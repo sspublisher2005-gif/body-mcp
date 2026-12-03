@@ -2,7 +2,15 @@
 import asyncio
 import json
 
+import pytest
+
 from body_mcp import server, uia, youtube_search
+
+
+@pytest.fixture(autouse=True)
+def _pywinauto_backend(monkeypatch):
+    """Exercise the pywinauto adapter; the real backend depends on what is installed."""
+    monkeypatch.setattr(uia, "_backend", lambda: "pywinauto")
 
 
 class FakeControl:

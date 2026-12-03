@@ -83,12 +83,20 @@ def test_browser_tool_attaches_a_real_image_to_the_mcp_result():
 
 @pytest.mark.skipif(sys.platform != "win32",
                     reason="needs a real desktop display (only proven on Windows)")
-def test_desktop_tool_can_attach_the_screen():
-    """No OCR engine is installed here - the screen must STILL be attached.
+def test_desktop_tool_can_attach_the_screen(monkeypatch):
+    """With NO OCR engine available, the screen must STILL be attached.
 
-    The image is the point: a vision model can look at it even where Tesseract
-    is missing. Only the text needs OCR."""
-    from body_mcp import eyes
+    The image is the point: a vision model can look at it even where no engine
+    is installed. Only the text needs OCR. Providers are stubbed because Windows
+    now has a built-in engine, so "none installed" is no longer the default."""
+    from body_mcp import eyes, ocr
+
+    class _Missing:
+        def available(self):
+            return {"available": False, "reason": "not installed (test)"}
+
+    for name in list(ocr.PROVIDERS):
+        monkeypatch.setitem(ocr.PROVIDERS, name, _Missing())
 
     result = eyes.see_desktop(as_image=True)
     structured = getattr(result, "structured_content", None)
@@ -98,6 +106,6 @@ def test_desktop_tool_can_attach_the_screen():
         return
     assert structured["success"] is True, structured
     assert structured["data"]["text"] == ""
-    assert structured["data"]["provider"] is None, "there is no OCR engine on this machine"
+    assert structured["data"]["provider"] is None, "every provider was stubbed out"
     blocks = [b.type for b in result.content]
     assert "image" in blocks, "the screenshot must survive without OCR"

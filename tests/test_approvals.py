@@ -138,7 +138,7 @@ def test_an_ask_capability_tool_refuses_without_an_approval(monkeypatch):
     from body_mcp import server, uia
 
     clicked = []
-    monkeypatch.setattr(uia, "click", lambda title, name, timeout=10.0: clicked.append(name)
+    monkeypatch.setattr(uia, "click", lambda title, name, timeout=10.0, **kw: clicked.append(name)
                         or {"ok": True, "clicked": name})
 
     async def flow():
@@ -158,7 +158,7 @@ def test_an_ask_capability_tool_runs_after_a_scoped_approval(monkeypatch):
     from body_mcp import server, uia
 
     clicked = []
-    monkeypatch.setattr(uia, "click", lambda title, name, timeout=10.0: clicked.append(name)
+    monkeypatch.setattr(uia, "click", lambda title, name, timeout=10.0, **kw: clicked.append(name)
                         or {"ok": True, "clicked": name, "window": title})
 
     async def flow():

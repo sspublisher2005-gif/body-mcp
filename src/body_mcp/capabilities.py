@@ -1,6 +1,6 @@
 """Auto-use: one compact manifest so an agent knows WHAT the body has, and WHEN to use it.
 
-The problem this solves: an 86-tool MCP server is invisible to an agent that
+The problem this solves: an 88-tool MCP server is invisible to an agent that
 doesn't know to look. It reaches for webfetch/websearch instead. `body_capabilities`
 is the one tool an agent should call FIRST; it returns a short, machine-specific
 answer plus the exact tool to reach for next.
@@ -13,7 +13,7 @@ from __future__ import annotations
 LOOP = [
     "EYES: eyes_see_browser / eyes_see_desktop / desktop_watch_read / research_video",
     "BRAIN: decide the next SINGLE action, record it with body_workflow_note",
-    "HANDS: hands_* (one action) / desktop_click / desktop_type / browser_bridge",
+    "HANDS: hands_* (one action) / desktop_click / desktop_click_text / desktop_type",
     "VERIFY: reflex_verify (or the tool's data.verification.status) - UNCONFIRMED is not done",
     "LEARN: body_lessons before repeating a failed attempt",
     "REPORT: body_workflow_report with the evidence chain",
@@ -47,7 +47,8 @@ def _available(status: dict) -> dict:
             "attached", False),
         "image_can_be_attached": True,  # no OCR needed - proven on this machine
         "desktop_ocr": ocr.get("status") == "available",
-        "native_desktop_control": "windows" in str(data.get("platform", "")).lower(),
+        "native_desktop_control": _desktop_backend() != "none",
+        "desktop_click_by_text": _desktop_backend() != "none" or ocr.get("status") == "available",
         "text_to_speech": bool(voice.get("available")),
         "microphone": bool(ears.get("sounddevice_importable")),
         "speech_to_text_model": bool(ears.get("whisper_model_configured")),
@@ -55,6 +56,16 @@ def _available(status: dict) -> dict:
         "vpn_control_allowed": (data.get("permissions") or {}).get("capabilities", {}).get(
             "vpn_control") == "allow",
     }
+
+
+def _desktop_backend() -> str:
+    """Which desktop UI layer is really present (never assume the platform)."""
+    try:
+        from . import uia
+
+        return uia._backend()
+    except Exception:
+        return "none"
 
 
 # Tool names this manifest tells the agent to call. Every one MUST be in the
@@ -65,7 +76,8 @@ ADVERTISED_TOOLS = {
     "reflex_ask", "reflex_verify", "memory_search", "memory_write",
     "eyes_see_browser", "eyes_see_desktop", "desktop_watch_read", "research_video",
     "hands_click", "hands_type", "hands_open", "hands_press", "hands_scroll",
-    "hands_batch", "desktop_click", "desktop_type", "browser_bridge",
+    "hands_batch", "desktop_click", "desktop_click_text", "desktop_read_text",
+    "desktop_type", "browser_bridge",
     "research_any", "research_source", "research_collect",
 }
 
@@ -102,6 +114,22 @@ def build(status: dict, visible: set[str] | None = None) -> dict:
                           if visible is None or name in visible],
             },
             "when_to_use": WHEN,
+            "parallel_work": {
+                "rule": ("One cursor and one keyboard exist, so plan around it: reading, "
+                         "browsing and researching run while the user keeps working; a "
+                         "native click or keystroke cannot. The input tools hand control "
+                         "back the moment the user touches the mouse or keyboard."),
+                "safe_while_the_user_works": [
+                    "eyes_see_browser", "eyes_see_desktop", "desktop_read_text",
+                    "desktop_read_value", "desktop_inspect", "body_windows",
+                    "research_any", "research_source", "research_collect",
+                    "memory_search", "memory_write", "body_status", "body_capabilities",
+                ],
+                "takes_the_mouse_or_keyboard": [
+                    "hands_click", "hands_type", "desktop_click", "desktop_click_text",
+                    "desktop_type", "legs_open_app",
+                ],
+            },
             "available_here": usable,
             "blocked_here": blocked,
             "callable_tools": sorted(visible) if visible is not None else sorted(ADVERTISED_TOOLS),

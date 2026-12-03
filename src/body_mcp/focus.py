@@ -1,6 +1,6 @@
 """Progressive disclosure: narrow tools/list to a role, keep all tools callable.
 
-Problem: 79 tool schemas flood the agent's context and make tool selection
+Problem: 88 tool schemas flood the agent's context and make tool selection
 worse (the exact reason an agent reached for webfetch instead of the body).
 
 Solution: BodyMCPServer.list_tools() consults this module. The default view is
@@ -34,6 +34,7 @@ CORE = {
     "list_tabs", "select_tab",
     # native desktop
     "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
+    "desktop_read_text", "desktop_click_text",
     "desktop_monitors", "desktop_watch_read", "body_windows",
     # research (the manifest tells the agent to use these instead of webfetch)
     "research_sources", "research_source", "research_any", "research_collect",
@@ -53,7 +54,8 @@ FOCUS = {
     },
     "windows-desktop": {
         "eyes_see_desktop", "desktop_inspect", "desktop_click", "desktop_type",
-        "desktop_read_value", "desktop_monitors", "legs_open_app",
+        "desktop_read_value", "desktop_read_text", "desktop_click_text",
+        "desktop_monitors", "legs_open_app",
         "desktop_watch_start", "desktop_watch_read", "desktop_watch_stop",
         "demo_learn", "body_speak", "body_stop_speaking", "body_voice_engines",
         "ears_listen", "body_windows",
