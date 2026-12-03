@@ -213,3 +213,35 @@ def type_text(text: str) -> dict:
                           "accept synthetic input (some elevated or secure-desktop windows "
                           "do not)"}
     return {"ok": True, "typed": len(text), "events": sent}
+
+
+WM_SETTEXT = 0x000C
+
+
+def set_text(hwnd: int, text: str) -> dict:
+    """Set text on a classic Win32 edit field without focus or keystrokes.
+
+    Notepad's editor (and many older dialogs) expose no writable UI Automation
+    pattern. `WM_SETTEXT` writes straight to that child window, so the click lands
+    in the field without the window having to come forward and without disturbing
+    whatever the user is doing. Only used for edit-like classes; anything else is
+    refused so a page or a canvas is never written to blindly.
+    """
+    api = _api()
+    if api is None:
+        return {"ok": False, "reason": "native window control is Windows-only"}
+    hwnd = int(hwnd or 0)
+    if hwnd <= 0:
+        return {"ok": False,
+                "reason": "that control exposes no native window handle, so it cannot be "
+                          "written to without keystrokes"}
+    kind = ctypes.create_unicode_buffer(256)
+    api.GetClassNameW(hwnd, kind, 256)
+    if "edit" not in kind.value.lower():
+        return {"ok": False,
+                "reason": f"that control is a {kind.value or 'unknown'} window, not a classic "
+                          "edit field; it needs real keystrokes"}
+    api.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, ctypes.c_wchar_p]
+    api.SendMessageW.restype = wt.LPARAM
+    api.SendMessageW(hwnd, WM_SETTEXT, 0, text)
+    return {"ok": True, "how": "wm-settext", "hwnd": hwnd, "typed": len(text)}

@@ -160,6 +160,15 @@ function Find-Window($title) {
     return $partial
 }
 
+function Get-Window($req) {
+    # Prefer the handle the caller already resolved: matching by title here would
+    # repeat the guess between two windows with the same title.
+    if ($req.hwnd) {
+        try { return [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int]$req.hwnd) } catch { }
+    }
+    return Find-Window $req.title
+}
+
 function Get-Children($el) {
     $kids = New-Object System.Collections.ArrayList
     try {
@@ -172,7 +181,7 @@ function Get-Children($el) {
     return ,$kids
 }
 
-function Find-Controls($window, $name) {
+function Find-Controls($window, $name, $live) {
     $needle = "$name".Trim().ToLower()
     $out = New-Object System.Collections.ArrayList
     if ($needle -eq '') { return $out }
@@ -187,10 +196,17 @@ function Find-Controls($window, $name) {
             try {
                 $label = "$($el.Current.Name)"
                 if ($label -and $label.ToLower().Contains($needle)) {
-                    $info = Get-Info $el
-                    $info | Add-Member -NotePropertyName exact -NotePropertyValue ($label.ToLower() -eq $needle)
-                    $null = $out.Add($info)
-                    if ($info.exact) { return ,$out }
+                    $isExact = ($label.ToLower() -eq $needle)
+                    if ($live) {
+                        # A snapshot cannot be invoked or written to; the caller needs
+                        # the live AutomationElement itself.
+                        $null = $out.Add([pscustomobject]@{ name = $label; exact = $isExact; el = $el })
+                    } else {
+                        $info = Get-Info $el
+                        $info | Add-Member -NotePropertyName exact -NotePropertyValue $isExact
+                        $null = $out.Add($info)
+                    }
+                    if ($isExact) { return ,$out }
                 }
             } catch { }
         }
@@ -244,7 +260,7 @@ try {
             Out @{ ok = $true; windows = $list }
         }
         'inspect' {
-            $window = Find-Window $req.title
+            $window = Get-Window $req
             if ($null -eq $window) {
                 Out @{ ok = $false; reason = "no visible window whose title matches '$($req.title)'" }
             }
@@ -254,7 +270,7 @@ try {
                 count = $controls.Count; named = $named.Count; blind = ($named.Count -eq 0) }
         }
         'click' {
-            $window = Find-Window $req.title
+            $window = Get-Window $req
             if ($null -eq $window) {
                 Out @{ ok = $false; reason = "no visible window whose title matches '$($req.title)'" }
             }
@@ -272,18 +288,30 @@ try {
                     candidates = @($found | ForEach-Object { $_.name } | Select-Object -First 12) }
             }
             # Re-resolve to the live element (the list above is a snapshot).
-            $el = Find-Controls $window $target.name
+            $el = Find-Controls $window $target.name $true
             $how = ''
             if ($el.Count -gt 0) {
                 try {
-                    $live = $el[0]
+                    $live = $el[0].el
                     $live.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                     $how = 'invoke'
                 } catch { }
                 if (-not $how) {
                     try {
-                        $el[0].GetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern).DoDefaultAction()
+                        $el[0].el.GetCurrentPattern([System.Windows.Automation.LegacyIAccessiblePattern]::Pattern).DoDefaultAction()
                         $how = 'legacy-accessible'
+                    } catch { }
+                }
+                if (-not $how) {
+                    try {
+                        $el[0].el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                        $how = 'selection-item'
+                    } catch { }
+                }
+                if (-not $how) {
+                    try {
+                        $el[0].el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+                        $how = 'toggle'
                     } catch { }
                 }
             }
@@ -291,7 +319,7 @@ try {
                 clicked = $target.name; rect = $target; window = "$($window.Current.Name)" }
         }
         'type' {
-            $window = Find-Window $req.title
+            $window = Get-Window $req
             if ($null -eq $window) {
                 Out @{ ok = $false; reason = "no visible window whose title matches '$($req.title)'" }
             }
@@ -305,20 +333,28 @@ try {
                     reason = "no field named exactly '$($req.name)'";
                     candidates = @($found | ForEach-Object { $_.name } | Select-Object -First 12) }
             }
-            $el = (Find-Controls $window $exact[0].name)[0]
+            $el = (Find-Controls $window $exact[0].name $true)[0].el
             $how = ''
+            $err = ''
             try {
                 $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($req.text)
                 $how = 'value-pattern'
-            } catch { }
+            } catch { $err = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
             if (-not $how) {
-                try { $el.SetFocus(); $how = 'focused' } catch { }
+                # Notepad and other classic fields expose no writable ValuePattern.
+                # Report that honestly - naming the control's own hwnd lets the
+                # caller set text without stealing focus; otherwise it needs keys.
+                $native = 0
+                try { $native = [int]$el.Current.NativeWindowHandle } catch { }
+                Out @{ ok = $false; needs_keys = $true; into = $exact[0].name;
+                    hwnd = $native; window = "$($window.Current.Name)";
+                    reason = "this field does not accept text through UI Automation ($err); it needs real keystrokes or WM_SETTEXT" }
             }
             Out @{ ok = $true; how = $how; into = $exact[0].name; window = "$($window.Current.Name)";
-                needs_keys = ($how -eq 'focused') }
+                needs_keys = $false }
         }
         'read' {
-            $window = Find-Window $req.title
+            $window = Get-Window $req
             if ($null -eq $window) {
                 Out @{ ok = $false; reason = "no visible window whose title matches '$($req.title)'" }
             }
@@ -326,13 +362,24 @@ try {
             if ($found.Count -eq 0) {
                 Out @{ ok = $false; reason = "no field named '$($req.name)' in that window" }
             }
-            $el = (Find-Controls $window $found[0].name)[0]
-            $value = ''; $how = ''
+            $el = (Find-Controls $window $found[0].name $true)[0].el
+            $value = $null; $how = ''
             try {
                 $value = "$($el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value)"
                 $how = 'value-pattern'
             } catch { }
-            if (-not $how) { try { $value = "$($el.Current.Name)"; $how = 'name' } catch { } }
+            if ($null -eq $value) {
+                try {
+                    $value = "$($el.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1))"
+                    $how = 'text-pattern'
+                } catch { }
+            }
+            if ($null -eq $value) {
+                # Never return the control's NAME as its value: "Text editor" is not
+                # the text it holds, and a caller verifying a write would be lied to.
+                Out @{ ok = $false; into = $found[0].name;
+                    reason = "this control exposes no readable value or text pattern, so its content cannot be verified" }
+            }
             Out @{ ok = $true; value = $value; how = $how; window = "$($window.Current.Name)" }
         }
         default { Out @{ ok = $false; reason = "unknown command '$($req.cmd)'" } }

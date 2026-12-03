@@ -84,35 +84,47 @@ def _desktop():
     return Desktop
 
 
-def _rect_of(title: str) -> dict | None:
-    """The exact window the user named, with its screen rectangle.
+def _native_window(title: str) -> dict:
+    """The one window the user named. Exact title wins; a partial one only if unique.
 
-    Exact title wins; otherwise the single containing match. Two windows that both
-    contain the needle are refused rather than guessed between.
+    Two matching windows are refused, never guessed between: with two Notepads open,
+    a guess types into the wrong document. The OCR path always refused this; the UI
+    Automation path used to take the first match.
     """
     from . import windows
 
     listed = windows.list_windows()
     if not listed.get("ok"):
-        return None
+        return {"ok": False, "reason": listed.get("reason")}
     needle = (title or "").strip().lower()
     if not needle:
-        return None
+        return {"ok": False, "reason": "name the window"}
     visible = [w for w in listed["windows"] if w["width"] > 8 and w["height"] > 8]
     exact = [w for w in visible if w["title"].strip().lower() == needle]
     partial = [w for w in visible if needle in w["title"].lower()]
-    if exact:
-        pick = exact[0]
-    elif len(partial) == 1:
-        pick = partial[0]
-    else:
-        return None
-    return {"title": pick["title"], "hwnd": pick["hwnd"],
-            "region": (pick["left"], pick["top"], pick["width"], pick["height"])}
+    pool = exact or partial
+    if len(pool) == 1:
+        pick = pool[0]
+        return {"ok": True, "target": {"title": pick["title"], "hwnd": pick["hwnd"],
+                                       "region": (pick["left"], pick["top"],
+                                                  pick["width"], pick["height"])}}
+    if not pool:
+        return {"ok": False,
+                "reason": f"no visible window whose title matches {title!r} - name more "
+                          "of its title, or list windows with body_windows"}
+    return {"ok": False, "ambiguous": True,
+            "reason": f"{len(pool)} windows match {title!r}; name more of the title so "
+                      "the wrong one is not touched",
+            "candidates": [w["title"] for w in pool[:8]]}
 
 
-def _candidate_handles(title: str) -> list[int]:
-    """Visible top-level windows whose title matches (exact first, then contains)."""
+def _rect_of(title: str) -> dict | None:
+    found = _native_window(title)
+    return found["target"] if found.get("ok") else None
+
+
+def _candidate_handles(title: str) -> tuple[list[int], list[int]]:
+    """Visible top-level window handles: (exact title matches, containing matches)."""
     try:
         import win32gui
     except Exception:
@@ -135,7 +147,7 @@ def _candidate_handles(title: str) -> list[int]:
         return True
 
     win32gui.EnumWindows(collect, None)
-    return exact + partial
+    return exact, partial
 
 
 def _window_text(window) -> str:
@@ -146,18 +158,16 @@ def _window_text(window) -> str:
 
 
 def _connect(title: str, timeout: float = 10.0):
-    """ONE specific window: exact title first, then the foreground match."""
+    """ONE specific window: exact title, or a unique partial. Ambiguity is refused."""
+    exact, partial = _candidate_handles(title)
+    pool = exact or partial
+    if len(pool) > 1:
+        # Same rule as the native path: guessing between two windows can type into
+        # the wrong document.
+        raise RuntimeError(f"{len(pool)} windows match {title!r}; name more of its title "
+                           "so the wrong one is not touched")
+    chosen = pool[0] if pool else None
     Desktop = _desktop()
-    handles = _candidate_handles(title)
-    chosen = None
-    if handles:
-        try:
-            import win32gui
-
-            foreground = win32gui.GetForegroundWindow()
-            chosen = foreground if foreground in handles else handles[0]
-        except Exception:
-            chosen = handles[0]
     if chosen is not None:
         try:
             window = Desktop(backend="uia").window(handle=chosen)
@@ -196,7 +206,11 @@ def _find_control(window, name: str):
 
 def _native_inspect(title: str, timeout: float = 10.0) -> dict:
     started = time.time()
-    result = native.uia("inspect", timeout=max(60.0, timeout + 30), title=title)
+    found = _native_window(title)
+    if not found.get("ok"):
+        return found
+    result = native.uia("inspect", timeout=max(60.0, timeout + 30),
+                        hwnd=found["target"]["hwnd"])
     if not result.get("ok"):
         return result
     controls = []
@@ -204,7 +218,8 @@ def _native_inspect(title: str, timeout: float = 10.0) -> dict:
         name = (control.get("name") or "")[:MAX_NAME]
         controls.append({
             "name": name,
-            "type": control.get("type") or "",
+            # One vocabulary for both backends: "Edit", not "ControlType.Edit".
+            "type": (control.get("type") or "").replace("ControlType.", ""),
             "enabled": bool(control.get("enabled")),
             "visible": bool(control.get("width")),
             "left": control.get("left"), "top": control.get("top"),
@@ -325,7 +340,11 @@ def click(title: str, name: str, timeout: float = 10.0,
 
 
 def _native_click(title: str, name: str, timeout: float = 10.0) -> dict:
-    result = native.uia("click", timeout=max(60.0, timeout + 30), title=title,
+    found = _native_window(title)
+    if not found.get("ok"):
+        return found
+    target = found["target"]
+    result = native.uia("click", timeout=max(60.0, timeout + 30), hwnd=target["hwnd"],
                         name=name, allow_partial=False)
     if not result.get("ok"):
         return result
@@ -334,9 +353,6 @@ def _native_click(title: str, name: str, timeout: float = 10.0) -> dict:
         return result
     # No Invoke pattern: this control only understands a real click. That takes the
     # user's pointer, so it is gated on the user not working right now.
-    target = _rect_of(title)
-    if target is None:
-        return {"ok": False, "reason": f"no single visible window matches {title!r}"}
     before = native_input.input_tick()
     focused = native_input.focus(target["hwnd"])
     if not focused.get("ok"):
@@ -367,17 +383,39 @@ def type_text(title: str, name: str, text: str, timeout: float = 10.0) -> dict:
                           "card field; the user must type those"}
     backend = _backend()
     if backend == "native":
-        result = native.uia("type", timeout=max(60.0, timeout + 30), title=title,
-                            name=name, text=text)
+        found = _native_window(title)
+        if not found.get("ok"):
+            return found
+        result = native.uia("type", timeout=max(60.0, timeout + 30),
+                            hwnd=found["target"]["hwnd"], name=name, text=text)
+        hwnd = found["target"]["hwnd"]
         if not result.get("ok"):
-            return result
+            if not result.get("needs_keys"):
+                return result
+            # The field exposes no writable UI Automation pattern (Notepad and most
+            # classic dialogs). Two honest paths, in order: WM_SETTEXT on the field's
+            # own window (no focus change at all), else real keystrokes - and those
+            # only when the target already owns the keyboard, because otherwise the
+            # text lands in whatever the user is using.
+            how = ""
+            if int(result.get("hwnd") or 0):
+                written = native_input.set_text(int(result["hwnd"]), text)
+                if written.get("ok"):
+                    how = written["how"]
+            if not how:
+                if native_input.foreground() != hwnd and not native_input.focus(hwnd).get("ok"):
+                    return {"ok": False, "needs_user": True,
+                            "reason": "this field has no writable UI Automation pattern and the "
+                                      "window is not in front, so keystrokes would land in "
+                                      "whatever the user has focused; bring it forward and retry"}
+                typed = native_input.type_text(text)
+                if not typed.get("ok"):
+                    return typed
+                how = "keystrokes"
+            result = {"ok": True, "how": how, "typed": len(text),
+                      "into": result.get("into"), "window": result.get("window")}
         result["backend"] = "native"
-        if result.pop("needs_keys", False):
-            typed = native_input.type_text(text)
-            if not typed.get("ok"):
-                return typed
-            result["how"] = "keystrokes"
-            result["typed"] = len(text)
+        result.setdefault("typed", len(text))
         return result
     if backend == "none":
         return _no_backend()
@@ -409,7 +447,11 @@ def read_value(title: str, name: str, timeout: float = 10.0) -> dict:
     """Read the current value of a named field (the verification step)."""
     backend = _backend()
     if backend == "native":
-        result = native.uia("read", timeout=max(60.0, timeout + 30), title=title, name=name)
+        found = _native_window(title)
+        if not found.get("ok"):
+            return found
+        result = native.uia("read", timeout=max(60.0, timeout + 30),
+                            hwnd=found["target"]["hwnd"], name=name)
         if result.get("ok"):
             result["value"] = (result.get("value") or "")[:500]
             result["backend"] = "native"

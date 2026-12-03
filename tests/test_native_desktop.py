@@ -202,8 +202,11 @@ def test_permission_denial_does_not_fall_through_to_the_screen(monkeypatch):
 
 def test_inspect_says_how_much_it_hid(monkeypatch):
     """A truncated tree must say so: "12 controls" otherwise reads as the window."""
-    rows = [{"name": f"button {i}", "type": "Button", "enabled": True,
+    rows = [{"name": f"button {i}", "type": "ControlType.Button", "enabled": True,
              "left": 0, "top": 0, "width": 10, "height": 10} for i in range(400)]
+    monkeypatch.setattr(uia, "_native_window",
+                        lambda title: {"ok": True, "target": {"title": "Fake", "hwnd": 7,
+                                                              "region": (0, 0, 10, 10)}})
     monkeypatch.setattr(uia.native, "uia",
                         lambda *a, **k: {"ok": True, "window": "Fake",
                                          "count": len(rows), "named": len(rows),
@@ -214,6 +217,33 @@ def test_inspect_says_how_much_it_hid(monkeypatch):
     assert result["truncated"] is True
     assert result["method"] == "uia"
     assert result["parallel_safe"] is True
+    # Both backends must speak one vocabulary: pywinauto says "Button", not
+    # "ControlType.Button", so consumers cannot depend on the prefix.
+    assert result["controls"][0]["type"] == "Button"
+
+
+def test_two_windows_with_one_title_are_refused_not_guessed(monkeypatch):
+    """Two Notepads open: a guess types into the wrong document."""
+    def fake_list():
+        return {"ok": True, "windows": [
+            {"hwnd": 1, "pid": 10, "title": "Untitled - Notepad", "left": 0, "top": 0,
+             "width": 800, "height": 600},
+            {"hwnd": 2, "pid": 20, "title": "Untitled - Notepad", "left": 0, "top": 0,
+             "width": 800, "height": 600},
+        ], "count": 2}
+
+    monkeypatch.setattr(windows, "list_windows", fake_list)
+    found = uia._native_window("Notepad")
+    assert found["ok"] is False
+    assert found["ambiguous"] is True
+    assert len(found["candidates"]) == 2
+    assert uia._native_window("Untitled - Notepad")["ok"] is False
+
+
+def test_the_pywinauto_path_refuses_ambiguity_too(monkeypatch):
+    monkeypatch.setattr(uia, "_candidate_handles", lambda title: ([], [1, 2]))
+    with pytest.raises(RuntimeError, match="match"):
+        uia._connect("Notepad")
 
 
 def test_inspect_reads_a_real_chromium_tree():
@@ -242,3 +272,74 @@ def test_inspect_reads_a_real_chromium_tree():
     assert not result.get("blind"), "this window exposes names, so blind would be a lie"
     names = {c["name"] for c in result["controls"]}
     assert names & {"Minimize", "Maximize", "Close", "Restore"}, sorted(names)[:10]
+
+
+def _fake_window(title="Fake", hwnd=11):
+    return {"ok": True, "target": {"title": title, "hwnd": hwnd, "region": (0, 0, 10, 10)}}
+
+
+def test_type_uses_wm_settext_when_uia_cannot_write(monkeypatch):
+    """Notepad exposes no writable pattern; WM_SETTEXT writes without stealing focus."""
+    monkeypatch.setattr(uia, "_native_window", _fake_window)
+    monkeypatch.setattr(uia.native, "uia",
+                        lambda *a, **k: {"ok": False, "needs_keys": True, "hwnd": 42,
+                                         "into": "Text editor", "reason": "no ValuePattern"})
+    written = {}
+    monkeypatch.setattr(uia.native_input, "set_text",
+                        lambda hwnd, text: written.update(hwnd=hwnd, text=text)
+                        or {"ok": True, "how": "wm-settext", "typed": len(text)})
+    monkeypatch.setattr(uia.native_input, "type_text",
+                        lambda text: pytest.fail("typed into a window it does not own"))
+    result = uia.type_text("Fake", "Text editor", "hello")
+    assert result["ok"] is True
+    assert result["how"] == "wm-settext"
+    assert written == {"hwnd": 42, "text": "hello"}
+
+
+def test_type_never_sends_keys_when_the_target_is_not_in_front(monkeypatch):
+    """Typing into whatever happens to have focus is how text lands in the wrong app."""
+    monkeypatch.setattr(uia, "_native_window", _fake_window)
+    monkeypatch.setattr(uia.native, "uia",
+                        lambda *a, **k: {"ok": False, "needs_keys": True, "hwnd": 0,
+                                         "into": "Text editor", "reason": "no pattern"})
+    monkeypatch.setattr(uia.native_input, "set_text",
+                        lambda *a: {"ok": False, "reason": "not a classic edit field"})
+    monkeypatch.setattr(uia.native_input, "foreground", lambda: 999)
+    monkeypatch.setattr(uia.native_input, "focus", lambda hwnd: {"ok": False})
+    monkeypatch.setattr(uia.native_input, "type_text",
+                        lambda text: pytest.fail("keystrokes went to an unknown window"))
+    result = uia.type_text("Fake", "Text editor", "hello")
+    assert result["ok"] is False
+    assert result["needs_user"] is True
+    assert "front" in result["reason"]
+
+
+def test_type_sends_keys_when_the_target_owns_the_keyboard(monkeypatch):
+    monkeypatch.setattr(uia, "_native_window", _fake_window)
+    monkeypatch.setattr(uia.native, "uia",
+                        lambda *a, **k: {"ok": False, "needs_keys": True, "hwnd": 0,
+                                         "into": "Text editor", "reason": "no pattern"})
+    monkeypatch.setattr(uia.native_input, "set_text", lambda *a: {"ok": False, "reason": "no"})
+    monkeypatch.setattr(uia.native_input, "foreground", lambda: 11)
+    monkeypatch.setattr(uia.native_input, "type_text",
+                        lambda text: {"ok": True, "typed": len(text), "events": 10})
+    result = uia.type_text("Fake", "Text editor", "hello")
+    assert result["ok"] is True
+    assert result["how"] == "keystrokes"
+    assert result["typed"] == 5
+
+
+def test_a_write_that_cannot_be_verified_is_reported_failed(monkeypatch):
+    """A field with no readable pattern must say so, not echo its own name as a value."""
+    monkeypatch.setattr(uia, "_native_window", _fake_window)
+    monkeypatch.setattr(uia.native, "uia",
+                        lambda *a, **k: {"ok": False,
+                                         "reason": "this control exposes no readable value"})
+    result = uia.read_value("Fake", "Text editor")
+    assert result["ok"] is False
+    assert result.get("value") is None
+    assert "no readable value" in result["reason"]
+
+
+def test_set_text_refuses_a_handle_that_is_not_an_edit_field():
+    assert native_input.set_text(0, "x")["ok"] is False

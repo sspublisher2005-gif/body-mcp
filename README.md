@@ -224,7 +224,7 @@ install anything:
 | Read any app, including Qt/canvas/games | `Windows.Media.Ocr` via `powershell.exe` | ~2 s of OCR (≈7 s per call, cold) |
 | Find controls by name | UI Automation (`UIAutomationClient`) | ~3.6 s on a 3010-node Chromium window; ~1.5 s of that is loading PowerShell + the .NET automation assemblies |
 | Click text you can see | OCR word boxes + a real click | ~8 s |
-| Click a named control | UIA `Invoke` pattern, else a point click | ~4 s |
+| Click a named control | UIA `Invoke`/`SelectionItem`/`Toggle` pattern, else a real point click | ~4 s |
 
 `pywinauto` is **optional**: if it is installed it is used, because it avoids a
 subprocess per call; if not, the same Windows UI Automation is reached through
@@ -237,7 +237,11 @@ What the tools refuse to do, on purpose:
 * invoke a control whose name is only a *partial* match - you get the candidates instead;
 * click anything that looks destructive (`close`, `quit`, `cancel`, `delete`, `sign out`)
   unless you pass `confirm_destructive=true`;
-* click when the target window is not in front (the click would land on another app);
+* click when the target window is not in front, if the control has no `Invoke`-style
+  pattern (the point click would land on another app);
+* type by keystroke when the target window is not in front (the text would land in
+  whatever you have focused). Writing through the field's own pattern is used first and
+  does not need focus;
 * read a window that is covered - that text belongs to a different app, so it refuses
   instead of mislabeling it;
 * type into a password-like field.
@@ -256,8 +260,11 @@ One cursor and one keyboard exist, so the honest split is:
 
 * **runs while you keep working** - `eyes_see_browser`, `eyes_see_desktop`,
   `desktop_read_text`, `desktop_inspect`, `body_windows`, `research_*`, `memory_*`;
-* **takes the mouse or keyboard** - `hands_click`, `hands_type`, `desktop_click`,
-  `desktop_click_text`, `desktop_type`. These `SetForegroundWindow` and then click.
+* **may take the mouse or keyboard** - `hands_click`, `hands_type`, `desktop_click`,
+  `desktop_click_text`, `desktop_type`. A click that the control can perform itself
+  (`Invoke`/`SelectionItem`/`Toggle`) moves nothing; a typed value written through
+  `ValuePattern` or `WM_SETTEXT` needs no focus either. Only the fallbacks - a point
+  click and real keystrokes - bring the window forward first.
 
 The input tools watch the real input queue: if you touch the mouse or keyboard while a
 click is being set up, the click is abandoned and control goes back to you. They never
@@ -269,6 +276,7 @@ admin rights and a second login, and Body-MCP does not install or configure that
 
 ```powershell
 python scripts\acceptance_desktop.py      # real window -> real capture -> real OCR
+python scripts\acceptance_desktop_control.py  # real Notepad: inspect, type, read back, invoke a button
 ```
 
 * `eyes_see_desktop(monitor=1)` captures one screen (or a `region`) and OCRs it.
