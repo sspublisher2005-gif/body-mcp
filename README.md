@@ -30,15 +30,15 @@ you → coding agent (brain) → MCP / permissions gate → Body-MCP (body) → 
 | 🛡 Reflexes | `reflex_verify`, `reflex_ask` | Verify observable outcomes; ask the human yes/no. One approval = one protected action |
 | 📚 Memory | `memory_search`, `memory_write`, `memory_list`, `memory_delete`, `memory_export`, `memory_note` | Local SQLite + FTS5 memory and human-editable Markdown notes. No cloud, no embeddings, no vector DB |
 | 🔬 Research | `research_collect` | Bounded, deduplicated evidence records: URL, title, date, excerpt, retrieval method, verification status |
-| 🖥 Desktop hands | \desktop_inspect\, \desktop_click\, \desktop_type\, \desktop_read_value\ | Drive NATIVE Windows apps by control name (UI Automation) - no blind coordinates; clicking/typing need approval |
-| 🎬 Research video | esearch_video\, esearch_youtube_search\ | Read a video's metadata, chapters and OFFICIAL captions (the audio, no model download); find reference videos |
-| 🧠 Workflow | \ody_workflow_start\, \ody_workflow_note\, \ody_workflow_report\, \ody_lessons\ | The ledger of EYES->BRAIN->HANDS->VERIFY, and what we learned from failures |
+| 🖥 Desktop hands | `desktop_inspect`, `desktop_click`, `desktop_type`, `desktop_read_value` | Drive NATIVE Windows apps by control name (UI Automation) - no blind coordinates; clicking/typing need approval |
+| 🎬 Research video | `research_video`, `research_youtube_search` | Read a video's metadata, chapters and OFFICIAL captions (the audio, no model download); find reference videos |
+| 🧠 Workflow | `body_workflow_start`, `body_workflow_note`, `body_workflow_report`, `body_lessons` | The ledger of EYES->BRAIN->HANDS->VERIFY, and what we learned from failures |
 | 🖥 Console | `body_console_start`, `body_console_stop` | Optional local activity view (loopback + token): real task timeline, cancel and disconnect |
-| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; `body_focus("browser"\|"windows-desktop"\|"research")` widens the default ~17-tool core view to the role you need, or shows all 88 (hidden tools stay callable). An agent that skips them falls back to webfetch |
+| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; `body_focus("browser"\|"windows-desktop"\|"research")` widens the default ~48-tool view to the role you need, or shows all 88 (hidden tools stay callable). An agent that skips them falls back to webfetch |
 | 🩺 Health | `body_status`, `body_events`, `body_cancel`, `body_profile`, `body_models`, `body_recommend`, `body_voice_engines` | Capability states, live event stream, cancellation, system inventory, backend catalogue, a dry-run recommendation and the available speech engines |
 | 🔊 Voice out | `body_speak`, `body_stop_speaking` | Optional Read Aloud with the built-in Windows voice (no download, no network) |
 
-81 tools total. Every tool answers `{success, message, data}`; `data` carries the
+88 tools total. Every tool answers `{success, message, data}`; `data` carries the
 result state, the evidence and the recovery hint.
 
 **Body-MCP is free and open source.** There is no paid tier, no telemetry, no

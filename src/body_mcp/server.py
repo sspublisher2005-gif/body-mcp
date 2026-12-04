@@ -88,7 +88,7 @@ class BodyMCPServer(MCPServer):
 
     MCP SDK 2.3 returns raw pydantic text with is_error=True on a bad tool
     call. The README promises every tool answers {success, message, data};
-    this boundary keeps that promise without touching each of the 86 tools.
+    this boundary keeps that promise without touching every registered tool.
     """
 
     async def list_tools(self):
@@ -117,15 +117,19 @@ class BodyMCPServer(MCPServer):
         return result
 
 
+TOOL_COUNT = 88
+
 mcp = BodyMCPServer(
     "Body-MCP", version=__version__,
     instructions=(
         "This is the BODY, not the brain. Call body_capabilities() first; it lists "
-        "what works here and WHEN to use each tool group. Look with the eyes before "
+        "what works here and WHEN to use each tool group - and when not to use me at "
+        "all. Look with the eyes before "
         "acting, take ONE validated action, then prove it with reflex_verify — "
         "UNCONFIRMED is not done. When anything fails, call body_failure_context() "
         "before retrying. Never log in, bypass a block, install software, or claim "
-        "an unverified capability works. The default view (45 of 86) INCLUDES every "
+        f"an unverified capability works. The default view "
+        f"({len(focus_mod.CORE)} of {TOOL_COUNT}) INCLUDES every "
         "tool named here and in body_capabilities(), so your client can call them "
         "without widening. body_focus('browser'|'windows-desktop'|'research'|'core') "
         "is only for clients that honour tools/list_changed; body_tool_search(query) "
@@ -133,8 +137,6 @@ mcp = BodyMCPServer(
         "must reconnect to call one that was not shown."
     ),
 )
-
-TOOL_COUNT = 88
 
 
 async def _registered_tool_count() -> int:
@@ -1771,7 +1773,7 @@ def body_operating_procedure() -> str:
 
 @mcp.tool()
 async def body_tool_search(query: str, limit: int = 5) -> dict:
-    """Find the right tool by DESCRIPTION, not by guessing among 86 names.
+    """Find the right tool by DESCRIPTION, not by guessing among the tool list.
 
     Local relevance search over names + descriptions — nothing leaves the
     machine, no external API, no model download. It searches the FULL registry,
@@ -1861,14 +1863,18 @@ async def body_focus(mode: str) -> dict:
 
 @mcp.tool()
 async def body_capabilities() -> dict:
-    """CALL THIS FIRST. What this body can actually do on THIS machine, and WHEN
-    to use each tool group. Says which capabilities are blocked here and why.
+    """CALL THIS FIRST. What this body can actually do on THIS machine, WHEN
+    to use each tool group, and when NOT to use the body at all. Says which
+    capabilities are blocked here and why.
 
     It is a compact self-description derived from body_status(), so an agent
-    does not have to guess among 86 tools or fall back to webfetch/websearch.
+    does not have to guess among the registered tools or fall back to webfetch/websearch.
     Use the work_loop and when_to_use fields to drive EYES -> BRAIN -> HANDS ->
-    VERIFY. Every claim stays with its verification state; UNCONFIRMED is not done.
-    callable_tools are the ones YOUR CLIENT was actually shown at connect."""
+    VERIFY, and read when_not_to_use before reaching for the body at all: a file
+    already on disk, a public page that only needs text, or a planning task is
+    your own job, not an execution job. Every claim stays with its verification
+    state; UNCONFIRMED is not done. callable_tools are the ones YOUR CLIENT was
+    actually shown at connect."""
     current = await body_status()
     visible = {tool.name for tool in await mcp.list_tools()}
     return capabilities_mod.build(current, visible)

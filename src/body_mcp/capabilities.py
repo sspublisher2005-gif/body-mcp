@@ -32,6 +32,29 @@ WHEN = {
     "reflex": "an action needs human approval, or you must ask a yes/no question",
 }
 
+# WHEN NOT — the half nobody writes down. A body is an execution surface, not a
+# reader: reaching for it costs a screenshot, an OCR pass or a click, so using it
+# where a plain file/HTTP call works is slower and less reliable, not more.
+WHEN_NOT = {
+    "rule": ("Ask first: can I already do this without touching a screen? If yes, "
+             "the body is the wrong tool - and say so instead of making the user "
+             "watch a browser move for no reason."),
+    "cases": [
+        ("the file is already on this machine (PDF, DOCX, XLSX, code, image): read it "
+         "with your own file tools; OCR is for pixels you cannot read any other way"),
+        ("a public URL only needs its text: webfetch is one call; the browser is for "
+         "pages that need clicks, your own logged-in session, or a screenshot"),
+        ("the work is planning, reasoning, writing code or editing project files: "
+         "that is the brain's job; the body does not decide or author"),
+        ("a login wall, CAPTCHA, paywall, 2FA or rate limit blocks the page: stop and "
+         "return needs_user with what the human must do - never try to get around it"),
+        ("the user is not at the machine: a write action needs a human to approve it, "
+         "and a native click needs the target window in front"),
+        ("the machine is not Windows and the task needs native app control: report "
+         "that plainly instead of pretending the capability exists"),
+    ],
+}
+
 
 def _available(status: dict) -> dict:
     """Reduce a body_status dict to machine-specific yes/no facts."""
@@ -114,6 +137,7 @@ def build(status: dict, visible: set[str] | None = None) -> dict:
                           if visible is None or name in visible],
             },
             "when_to_use": WHEN,
+            "when_not_to_use": WHEN_NOT,
             "parallel_work": {
                 "rule": ("One cursor and one keyboard exist, so plan around it: reading, "
                          "browsing and researching run while the user keeps working; a "

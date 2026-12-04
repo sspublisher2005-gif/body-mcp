@@ -4,9 +4,10 @@ Problem: 88 tool schemas flood the agent's context and make tool selection
 worse (the exact reason an agent reached for webfetch instead of the body).
 
 Solution: BodyMCPServer.list_tools() consults this module. The default view is
-CORE (~17 control-plane tools) so a fresh client pays ~9 KB of schema instead of
-~54 KB. An agent widens it with body_focus("browser"|"windows-desktop"|
-"research"|"all") and the server re-lists via notifications/tools/list_changed.
+CORE (48 control-plane tools), measured at 32.3 KB of tool JSON against 57.9 KB
+for all 88 (schema chars, not tokens). An agent widens it with
+body_focus("browser"|"windows-desktop"|"research"|"all") and the server
+re-lists via notifications/tools/list_changed.
 
 Hidden tools are NOT deleted and remain callable by name — focus is a view.
 body_tool_search() deliberately searches the FULL registry, so a narrow default

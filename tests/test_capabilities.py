@@ -15,6 +15,10 @@ def test_capabilities_derives_from_body_status():
     assert "VERIFY" in data["work_loop"][3]
     assert data["use_instead_of_web_tools"]["why"]
     assert "eyes_see_browser" in data["use_instead_of_web_tools"]["tools"]
+    # The other half of the decision: the body must say when it is the wrong tool.
+    when_not = data["when_not_to_use"]
+    assert when_not["rule"]
+    assert any("already on this machine" in c for c in when_not["cases"])
     assert data["available_here"] + data["blocked_here"]
     assert set(data["verification_states"]) >= {"CONFIRMED", "UNCONFIRMED", "BLOCKED"}
     assert "UNCONFIRMED is not done" in data["truth_rule"]
