@@ -39,9 +39,17 @@ def main() -> int:
     title = f"{os.path.basename(path)} - Notepad"
     notepad = subprocess.Popen(["notepad.exe", path], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    time.sleep(2.5)
-    try:
+    # A fixed sleep guessed wrong here (Notepad needs ~4.5 s on a slow laptop).
+    # Wait for the real window instead; `inspect` (not `windows`) is the same
+    # resolution path the later steps use.
+    deadline = time.monotonic() + 20.0
+    listing = {}
+    while time.monotonic() < deadline:
         listing = uia.inspect(title)
+        if listing.get("ok"):
+            break
+        time.sleep(1.0)
+    try:
         controls = listing.get("controls", [])
         names = [c["name"] for c in controls][:12]
         record("inspect the window", bool(controls),

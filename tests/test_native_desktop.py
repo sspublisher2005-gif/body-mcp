@@ -12,7 +12,7 @@ import sys
 
 import pytest
 
-from body_mcp import eyes, native_input, ocr, server, uia, windows
+from body_mcp import eyes, native, native_input, ocr, server, uia, windows
 from body_mcp.ocr.locate import locate
 
 
@@ -343,3 +343,30 @@ def test_a_write_that_cannot_be_verified_is_reported_failed(monkeypatch):
 
 def test_set_text_refuses_a_handle_that_is_not_an_edit_field():
     assert native_input.set_text(0, "x")["ok"] is False
+
+
+def test_a_reply_is_parsed_out_of_noise():
+    assert native._parse('{ "ok": true }') == {"ok": True}
+    assert native._parse('warning: something\n{"ok": true}\n') == {"ok": True}
+    assert native._parse("not json at all") is None
+    assert native._parse('[1, 2]') is None
+
+
+def test_the_worker_kill_switch_really_disables_it(monkeypatch):
+    monkeypatch.setenv("BODY_MCP_NO_WORKER", "1")
+    assert native.worker_enabled() is False
+    monkeypatch.setenv("BODY_MCP_NO_WORKER", "0")
+    assert native.worker_enabled() is (sys.platform == "win32")
+
+
+@pytest.mark.skipif(not native.available(), reason="needs Windows PowerShell")
+def test_the_warm_worker_answers_one_reply_per_request():
+    """One process, many requests - and no reply left behind for the next call.
+
+    A first implementation used `return` inside Out(), which ended Out() only:
+    the rest of the branch re-ran and wrote a second reply, so every other
+    request read the previous one's leftovers (measured: 1, failed, 1, ...).
+    """
+    replies = [native.uia("ping") for _ in range(4)]
+    assert all(reply.get("ok") for reply in replies), replies
+    assert {reply.get("ui") for reply in replies} == {"uiautomationclient"}

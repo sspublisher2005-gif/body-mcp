@@ -3,13 +3,19 @@
 Why this exists: `pywinauto` and Tesseract are extra installs, and most Windows
 machines have neither. Windows already ships a UI Automation client
 (UIAutomationClient, in .NET Framework) and a full OCR engine
-(Windows.Media.Ocr). One short-lived `powershell.exe` reaches both, so eyes and
-hands work on a stock Windows 10/11 machine without installing anything.
+(Windows.Media.Ocr). One `powershell.exe` reaches both, so eyes and hands work on
+a stock Windows 10/11 machine without installing anything.
+
+That process is kept warm per script (`uia`, `ocr`): the first call pays the
+startup, later calls do not. Measured on a 43-control Notepad window: 3.15 s cold
+vs 0.33-0.43 s warm, same 43 controls / 36 named. What remains is the tree walk,
+not the startup. A worker that times out or dies is killed and replaced; if it
+cannot start, the call falls back to the cold one-shot path instead of failing.
 
 Measured cost on this machine (1920x1080, Windows 11): OCR ~1.9 s of actual work
 (≈7 s per call cold); UI Automation ~2 s for a small window and ~3.6 s for a
-3010-node Chromium window. Most of a cold call is PowerShell + .NET assembly
-loading, not the walk itself. Callers are told which path they used.
+3010-node Chromium window in a cold process. Most of a cold call is PowerShell +
+.NET assembly loading, not the walk itself. Callers are told which path they used.
 
 Truth rules:
   - every call reports what actually happened; a missing language pack, an app that
@@ -24,17 +30,25 @@ projections nor the .NET Framework UIAutomation assemblies.
 """
 from __future__ import annotations
 
+import atexit
+import contextlib
 import hashlib
 import json
 import os
+import queue
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 CREATE_NO_WINDOW = 0x08000000
 DEFAULT_TIMEOUT = 40.0
 MAX_TIMEOUT = 120.0
+# A warm powershell.exe holds the .NET automation assemblies in memory, so it is
+# not free: release it after this many idle seconds instead of keeping it forever.
+WORKER_IDLE_SECONDS = 120.0
 
 _SCRIPT_DIR = os.path.join(tempfile.gettempdir(), "body_mcp_native")
 _exe_cache: str | None | bool = False
@@ -74,12 +88,25 @@ def _script_path(name: str, text: str) -> str:
     return path
 
 
-def _run(script: str, name: str, payload: dict, timeout: float) -> dict:
+def _parse(raw: str) -> dict | None:
+    """Pull the one JSON object out of a reply (PowerShell may add noise)."""
+    text = (raw or "").strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        return None
+    try:
+        parsed = json.loads(text[start:end + 1])
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _run_once(script: str, name: str, payload: dict, timeout: float) -> dict:
+    """Cold path: one powershell.exe per call (~1.5 s of startup)."""
     exe = powershell()
     if not exe:
         return {"ok": False, "reason": "powershell.exe was not found, so Windows' built-in "
                                        "UI Automation and OCR are unreachable here"}
-    timeout = max(5.0, min(float(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
     path = _script_path(name, script)
     flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
     try:
@@ -97,19 +124,172 @@ def _run(script: str, name: str, payload: dict, timeout: float) -> dict:
                           "stopped - the app was not touched further"}
     except Exception as exc:
         return {"ok": False, "reason": f"could not start powershell.exe: {exc}"}
-    raw = (completed.stdout or "").strip()
-    start, end = raw.find("{"), raw.rfind("}")
-    if start < 0 or end < start:
-        detail = (completed.stderr or raw or "").strip()[:400]
+    parsed = _parse(completed.stdout or "")
+    if parsed is None:
+        detail = (completed.stderr or completed.stdout or "").strip()[:400]
         return {"ok": False, "reason": f"the Windows {name} call produced no result "
                                        f"(exit {completed.returncode}): {detail}"}
-    try:
-        parsed = json.loads(raw[start:end + 1])
-    except Exception as exc:
-        return {"ok": False, "reason": f"the Windows {name} call returned unreadable JSON: {exc}"}
-    if not isinstance(parsed, dict):
-        return {"ok": False, "reason": f"the Windows {name} call returned {type(parsed).__name__}"}
     return parsed
+
+
+class _Worker:
+    """One long-lived powershell.exe speaking one JSON line per request.
+
+    The cold path pays ~1.5 s to start PowerShell and load the .NET automation
+    assemblies on every call; this process pays it once. It is disposable: a
+    timeout kills it, and the next call starts a fresh one or falls back to the
+    cold path, so a wedged worker can never wedge the body.
+    """
+
+    def __init__(self, name: str, script: str) -> None:
+        self.name = name
+        self.script = script
+        self.digest = hashlib.sha256(script.encode("utf-8")).hexdigest()[:16]
+        self._proc: subprocess.Popen | None = None
+        self._replies: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._last_used = 0.0
+
+    def _start(self) -> bool:
+        exe = powershell()
+        if not exe:
+            return False
+        path = _script_path(self.name, self.script)
+        self._replies = queue.Queue()  # a dead pump must not answer for the new one
+        env = dict(os.environ, BODY_MCP_WORKER="1")
+        flags = CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        try:
+            self._proc = subprocess.Popen(
+                [exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                 "-File", path],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", env=env,
+                creationflags=flags,
+            )
+        except Exception:
+            self._proc = None
+            return False
+        threading.Thread(target=self._pump, args=(self._proc, self._replies),
+                         daemon=True).start()
+        return True
+
+    @staticmethod
+    def _pump(proc: subprocess.Popen, replies: queue.Queue) -> None:
+        try:
+            for line in proc.stdout:
+                replies.put(line)
+        except Exception:
+            pass
+        finally:
+            replies.put(None)  # EOF: the request in flight must fail, not hang
+
+    def _stop(self) -> None:
+        proc, self._proc = self._proc, None
+        if proc is None:
+            return
+        with contextlib.suppress(Exception):
+            proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(timeout=5)
+
+    def ask(self, payload: dict, timeout: float) -> dict | None:
+        """Reply dict, or None when the worker is unusable (caller goes cold)."""
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None:
+                self._stop()
+                if not self._start():
+                    return None
+            self._last_used = time.monotonic()
+            try:
+                self._proc.stdin.write(json.dumps(payload) + "\n")
+                self._proc.stdin.flush()
+            except Exception:
+                self._stop()
+                return None
+            deadline = time.monotonic() + timeout
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    self._stop()
+                    return {"ok": False, "killed": True,
+                            "reason": f"the Windows {self.name} call exceeded "
+                                      f"{int(timeout)} s and was stopped - the app was "
+                                      "not touched further"}
+                try:
+                    line = self._replies.get(timeout=left)
+                except queue.Empty:
+                    continue
+                if line is None:
+                    self._stop()
+                    return None
+                parsed = _parse(line)
+                if parsed is None:
+                    continue  # noise (a stray warning), keep waiting for the reply
+                return parsed
+
+    def idle_seconds(self, now: float) -> float:
+        return now - self._last_used
+
+    def close(self) -> None:
+        with self._lock:
+            self._stop()
+
+
+_workers: dict[tuple[str, str], _Worker] = {}
+_worker_lock = threading.Lock()
+_reaper_started = False
+
+
+def worker_enabled() -> bool:
+    """Kill switch for tests and for a machine where the warm process misbehaves."""
+    return sys.platform == "win32" and os.environ.get("BODY_MCP_NO_WORKER") != "1"
+
+
+def _reap_idle() -> None:
+    while True:
+        time.sleep(20.0)
+        now = time.monotonic()
+        with _worker_lock:
+            stale = [w for w in _workers.values()
+                     if w.idle_seconds(now) > WORKER_IDLE_SECONDS]
+        for worker in stale:
+            worker.close()
+
+
+def _worker_for(name: str, script: str) -> _Worker:
+    global _reaper_started
+    key = (name, hashlib.sha256(script.encode("utf-8")).hexdigest()[:16])
+    with _worker_lock:
+        worker = _workers.get(key)
+        if worker is None:
+            worker = _workers[key] = _Worker(name, script)
+        if not _reaper_started:
+            _reaper_started = True
+            threading.Thread(target=_reap_idle, daemon=True).start()
+        return worker
+
+
+def _close_workers() -> None:
+    with _worker_lock:
+        workers = list(_workers.values())
+    for worker in workers:
+        worker.close()
+
+
+atexit.register(_close_workers)
+
+
+def _run(script: str, name: str, payload: dict, timeout: float) -> dict:
+    timeout = max(5.0, min(float(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
+    if not powershell():
+        return {"ok": False, "reason": "powershell.exe was not found, so Windows' built-in "
+                                       "UI Automation and OCR are unreachable here"}
+    # Only our own two scripts speak the worker protocol; anything else stays cold.
+    if worker_enabled() and script in (_UIA_PS, _OCR_PS):
+        reply = _worker_for(name, script).ask(payload, timeout)
+        if reply is not None:
+            return reply
+    return _run_once(script, name, payload, timeout)
 
 
 # --------------------------------------------------------------------------
@@ -123,13 +303,19 @@ try {
 } catch { }
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-$req = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $AE = [System.Windows.Automation.AutomationElement]
 $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $MAX = 400
 $DEEP = 14
 
-function Out($obj) { $obj | ConvertTo-Json -Depth 6 -Compress; exit 0 }
+function Out($obj) {
+    $obj | ConvertTo-Json -Depth 6 -Compress
+    # End THIS request. A plain `return` only leaves Out(), so the rest of the
+    # branch would run again with a half-built request and emit a second reply
+    # (measured: clients desynced on every other call). `exit` would kill the
+    # worker, so the request boundary catches this sentinel instead.
+    throw 'BODY_MCP_DONE'
+}
 
 function Get-Info($el) {
     $r = $el.Current.BoundingRectangle
@@ -242,6 +428,7 @@ function Walk($root) {
     return ,$out
 }
 
+function Invoke-Request($req) {
 try {
     switch ($req.cmd) {
         'ping' {
@@ -385,7 +572,34 @@ try {
         default { Out @{ ok = $false; reason = "unknown command '$($req.cmd)'" } }
     }
 } catch {
+    if ($_.Exception.Message -eq 'BODY_MCP_DONE') { throw }
     Out @{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
+}
+}
+
+# One process, many requests: the caller writes one JSON request per line and
+# reads one JSON reply per line. Without BODY_MCP_WORKER this is a one-shot run
+# (stdin is read to end), so the same text still works with -File.
+if ($env:BODY_MCP_WORKER -eq '1') {
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        if ($line.Trim().Length -eq 0) { continue }
+        try { Invoke-Request ($line | ConvertFrom-Json) }
+        catch {
+            if ($_.Exception.Message -ne 'BODY_MCP_DONE') {
+                (@{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" } |
+                    ConvertTo-Json -Compress)
+            }
+        }
+        [Console]::Out.Flush()
+    }
+} else {
+    try { Invoke-Request ([Console]::In.ReadToEnd() | ConvertFrom-Json) }
+    catch {
+        if ($_.Exception.Message -ne 'BODY_MCP_DONE') {
+            (@{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" } |
+                ConvertTo-Json -Compress)
+        }
+    }
 }
 """
 
@@ -416,9 +630,16 @@ function Await($op, $type) {
     $task.Result
 }
 
-$req = [Console]::In.ReadToEnd() | ConvertFrom-Json
-function Out($obj) { $obj | ConvertTo-Json -Depth 6 -Compress; exit 0 }
+function Out($obj) {
+    $obj | ConvertTo-Json -Depth 6 -Compress
+    # End THIS request. A plain `return` only leaves Out(), so the rest of the
+    # branch would run again with a half-built request and emit a second reply
+    # (measured: clients desynced on every other call). `exit` would kill the
+    # worker, so the request boundary catches this sentinel instead.
+    throw 'BODY_MCP_DONE'
+}
 
+function Invoke-Request($req) {
 try {
     $tags = @()
     foreach ($l in [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages) { $tags += $l.LanguageTag }
@@ -476,7 +697,33 @@ try {
     Out @{ ok = $true; text = ($lines -join "`n"); lines = $lines; words = $words;
         language = $engine.RecognizerLanguage.LanguageTag; duration_ms = $ms }
 } catch {
+    if ($_.Exception.Message -eq 'BODY_MCP_DONE') { throw }
     Out @{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" }
+}
+}
+
+# Same worker protocol as the UIA script: one JSON request per line in, one
+# JSON reply per line out. One-shot without BODY_MCP_WORKER.
+if ($env:BODY_MCP_WORKER -eq '1') {
+    while ($null -ne ($line = [Console]::In.ReadLine())) {
+        if ($line.Trim().Length -eq 0) { continue }
+        try { Invoke-Request ($line | ConvertFrom-Json) }
+        catch {
+            if ($_.Exception.Message -ne 'BODY_MCP_DONE') {
+                (@{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" } |
+                    ConvertTo-Json -Compress)
+            }
+        }
+        [Console]::Out.Flush()
+    }
+} else {
+    try { Invoke-Request ([Console]::In.ReadToEnd() | ConvertFrom-Json) }
+    catch {
+        if ($_.Exception.Message -ne 'BODY_MCP_DONE') {
+            (@{ ok = $false; reason = "$($_.Exception.GetType().Name): $($_.Exception.Message)" } |
+                ConvertTo-Json -Compress)
+        }
+    }
 }
 """
 

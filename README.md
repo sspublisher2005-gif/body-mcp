@@ -226,6 +226,14 @@ install anything:
 | Click text you can see | OCR word boxes + a real click | ~8 s |
 | Click a named control | UIA `Invoke`/`SelectionItem`/`Toggle` pattern, else a real point click | ~4 s |
 
+That table is the **cold** cost: a fresh `powershell.exe` per call. The server keeps
+one warm worker per script (`uia`, `ocr`) after the first call, so later calls skip
+PowerShell and the .NET assembly load. Measured on a 43-control Notepad window:
+**3.15 s cold vs 0.33-0.43 s warm**, with identical results (43 controls, 36 named).
+What is left is the tree walk, not the startup. The worker costs ~60-90 MB while it
+lives, is released after 120 s idle, is killed and replaced after a timeout, and
+`BODY_MCP_NO_WORKER=1` forces the old one-shot path.
+
 `pywinauto` is **optional**: if it is installed it is used, because it avoids a
 subprocess per call; if not, the same Windows UI Automation is reached through
 `powershell.exe`. I have measured only the subprocess path on this machine (pywinauto

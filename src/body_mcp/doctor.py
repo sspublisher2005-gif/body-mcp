@@ -243,8 +243,9 @@ def _check_desktop_ui() -> None:
         probe = native.probe(timeout=30)
         if probe.get("ok"):
             _add("desktop-ui", OK,
-                 "Windows built-in UI Automation (no install); measured here ~3.6 s for "
-                 "a 3010-node Chromium window, most of it PowerShell + .NET startup")
+                 "Windows built-in UI Automation (no install); measured here 3.15 s cold vs "
+                 "0.33-0.43 s once the worker is warm (43-control window), most of the cold "
+                 "cost being PowerShell + .NET startup")
         else:
             _add("desktop-ui", WARN, f"UI Automation did not answer: {probe.get('reason')}",
                  "desktop_inspect/click fall back to OCR text only",
