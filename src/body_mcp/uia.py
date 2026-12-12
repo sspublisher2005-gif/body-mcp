@@ -38,6 +38,8 @@ from . import native, native_input
 MAX_CONTROLS = 120
 MAX_NAME = 80
 MAX_TEXT = 4000
+# How recently the user may have touched input before a point click is still sent.
+QUIET_MS = 400
 SENSITIVE_HINTS = ("password", "passwort", "secret", "pin", "otp", "credit card",
                     "card number", "cvv", "security code")
 # A click on one of these can destroy work. Never reached by a fuzzy match.
@@ -339,6 +341,30 @@ def click(title: str, name: str, timeout: float = 10.0,
         return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
 
 
+def _quiet_now() -> dict:
+    """Is the user's hand off the mouse and keyboard *right now*?
+
+    An earlier version required the input tick to be unchanged across the whole
+    capture+OCR step (~0.4 s). On a machine where anything at all touches input -
+    a real person working nearby, a touchpad, a pen, a gamepad - that made every
+    click-by-text refuse forever (measured: six refusals in a row). The intent is
+    "do not fight the human", not "the human must be perfectly still", so ask how
+    long ago the last input was instead. 400 ms is long enough that a click that
+    the user just made has finished and short enough to stay out of their way.
+    """
+    idle = native_input.user_idle_ms()
+    if idle is None:
+        return {"ok": False,
+                "reason": "cannot tell whether the user is working right now, so no "
+                          "click was sent"}
+    if idle < QUIET_MS:
+        return {"ok": False, "busy": True,
+                "reason": f"the user touched the mouse or keyboard {idle} ms ago; "
+                          "control was handed back - nothing was clicked",
+                "parallel_safe": False}
+    return {"ok": True, "idle_ms": idle}
+
+
 def _native_click(title: str, name: str, timeout: float = 10.0) -> dict:
     found = _native_window(title)
     if not found.get("ok"):
@@ -353,20 +379,17 @@ def _native_click(title: str, name: str, timeout: float = 10.0) -> dict:
         return result
     # No Invoke pattern: this control only understands a real click. That takes the
     # user's pointer, so it is gated on the user not working right now.
-    before = native_input.input_tick()
     focused = native_input.focus(target["hwnd"])
     if not focused.get("ok"):
         return {"ok": False, "reason": "the window could not be brought to the front, so a "
                                        "click could land on another app - nothing was clicked",
                 "detail": focused}
+    quiet = _quiet_now()
+    if not quiet.get("ok"):
+        return quiet
     rect = result.get("rect") or {}
     point = native_input.click(rect.get("left", 0) + rect.get("width", 0) // 2,
                                rect.get("top", 0) + rect.get("height", 0) // 2)
-    if native_input.input_tick() != before:
-        return {"ok": False, "busy": True,
-                "reason": "the user touched the mouse or keyboard while this was running, "
-                          "so control was handed back - nothing more will be clicked",
-                "parallel_safe": False}
     point["clicked"] = result.get("clicked")
     point["how"] = "point"
     point["backend"] = "native"
@@ -551,13 +574,15 @@ def click_text(title: str, text: str, occurrence: int = 1, language: str = "eng"
         return {"ok": False,
                 "reason": f"no single visible window matches {title!r} - name more of "
                           "its title, or list windows with body_windows"}
-    before = native_input.input_tick()
     focused = native_input.focus(target["hwnd"])
     if not focused.get("ok"):
         return {"ok": False,
                 "reason": "the window could not be brought to the front, so a click could "
                           "land on another app - nothing was clicked",
                 "detail": focused}
+    # A minimized window reports the -32000 sentinel rect until it is restored, and
+    # focus() just restored it: re-read the geometry or the click lands off-window.
+    target = _rect_of(title) or target
     shot = eyes.capture_png(region=target["region"])
     if not shot.get("ok"):
         return {"ok": False, "reason": shot.get("reason")}
@@ -574,11 +599,13 @@ def click_text(title: str, text: str, occurrence: int = 1, language: str = "eng"
     x, y = left + hit["x"], top + hit["y"]
     if not (left <= x < left + width and top <= y < top + height):
         return {"ok": False, "reason": "the match resolved outside the window - refused"}
-    if native_input.input_tick() != before:
-        return {"ok": False, "busy": True,
-                "reason": "the user touched the mouse or keyboard while this was running; "
-                          "the click was abandoned to leave their work alone",
-                "parallel_safe": False}
+    if native_input.foreground() != target["hwnd"]:
+        return {"ok": False,
+                "reason": "another window came to the front while this was reading, so the "
+                          "click was abandoned - nothing was clicked"}
+    quiet = _quiet_now()
+    if not quiet.get("ok"):
+        return quiet
     clicked = native_input.click(x, y)
     if not clicked.get("ok"):
         return clicked

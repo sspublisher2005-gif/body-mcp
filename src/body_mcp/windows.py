@@ -31,6 +31,14 @@ def _api():
 
 def list_windows() -> dict:
     """Visible top-level windows: title, owning process, position, size."""
+    from .native_input import set_dpi_aware
+
+    # GetWindowRect on a DPI-unaware process reports virtualized pixels. At 125%
+    # this window measured 458x429 while UI Automation and the real screen used
+    # 572x536, so the OCR capture clipped the bottom-right of the window and a
+    # click built from those boxes landed short. Every geometry read starts here,
+    # so fixing it here fixes read_text, click_text and focus together.
+    set_dpi_aware()
     api = _api()
     if api is None:
         return {"ok": False, "reason": "window enumeration is only available on Windows"}

@@ -47,11 +47,17 @@ def get_provider(name: str | None = None) -> tuple[OcrProvider | None, dict]:
         info = provider.available()
         if info.get("available"):
             return provider, info
+    # Say what each engine actually reported. A first version printed "no OCR
+    # engine is installed" even when Windows' own engine existed but its probe
+    # had timed out once - a lie that sent the agent installing Tesseract.
+    checked = providers()
+    detail = "; ".join(f"{entry.get('provider')}: {entry.get('reason') or 'unavailable'}"
+                       for entry in checked)
     return None, {"available": False,
-                  "reason": "no OCR engine is installed",
+                  "reason": f"no OCR engine is usable right now ({detail})",
                   "install": ("winget install -e --id UB-Mannheim.TesseractOCR"
                               if __name__ != "__main__" else ""),
-                  "checked": providers()}
+                  "checked": checked}
 
 
 __all__ = ["OcrProvider", "OcrResult", "PROVIDERS", "providers", "available_providers",

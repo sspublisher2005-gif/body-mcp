@@ -134,12 +134,13 @@ def test_read_text_refuses_a_covered_window(monkeypatch):
     assert "Something Else" in result["reason"]
 
 
-def test_click_text_hands_control_back_if_the_user_starts_typing(monkeypatch):
-    ticks = iter([100, 101])  # the user touched the keyboard during the read
+def test_click_text_hands_control_back_if_the_user_is_still_typing(monkeypatch):
+    # 120 ms since the last keystroke: the user is mid-action, so do not click.
     monkeypatch.setattr(uia, "_rect_of",
                         lambda title: {"title": title, "hwnd": 10,
                                        "region": (0, 0, 400, 300)})
-    monkeypatch.setattr(uia.native_input, "input_tick", lambda: next(ticks))
+    monkeypatch.setattr(uia.native_input, "user_idle_ms", lambda: 120)
+    monkeypatch.setattr(uia.native_input, "foreground", lambda: 10)
     monkeypatch.setattr(uia.native_input, "focus", lambda hwnd: {"ok": True})
     monkeypatch.setattr(eyes, "capture_png",
                         lambda **kwargs: {"ok": True, "png": b"png", "region": {}})
@@ -160,7 +161,8 @@ def test_click_text_reports_unconfirmed_after_a_real_click(monkeypatch):
     monkeypatch.setattr(uia, "_rect_of",
                         lambda title: {"title": title, "hwnd": 10,
                                        "region": (100, 200, 400, 300)})
-    monkeypatch.setattr(uia.native_input, "input_tick", lambda: 7)
+    monkeypatch.setattr(uia.native_input, "user_idle_ms", lambda: 5000)  # long idle
+    monkeypatch.setattr(uia.native_input, "foreground", lambda: 10)
     monkeypatch.setattr(uia.native_input, "focus", lambda hwnd: {"ok": True})
     monkeypatch.setattr(eyes, "capture_png",
                         lambda **kwargs: {"ok": True, "png": b"png", "region": {}})

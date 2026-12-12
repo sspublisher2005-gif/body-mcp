@@ -39,13 +39,19 @@ class WindowsOcrProvider(OcrProvider):
         if not native.available():
             return {**base, "available": False,
                     "reason": "powershell.exe was not found, so Windows' OCR is unreachable"}
-        if _probe is None:
+        if _probe is None or not _probe.get("available"):
+            # Only a success is worth caching. A probe that timed out once (a cold
+            # worker on a loaded machine) used to be frozen into "Windows OCR is not
+            # installed" for the rest of the process, so every later read failed
+            # with a remedy that was wrong.
             info = native.ocr_languages(timeout=6.0)
-            _probe = {"available": bool(info.get("ok")) and bool(info.get("languages")),
-                      "reason": info.get("reason", ""),
-                      "languages": info.get("languages") or [],
-                      "max_dimension": info.get("max_dimension"),
-                      "install": info.get("install")}
+            probe = {"available": bool(info.get("ok")) and bool(info.get("languages")),
+                     "reason": info.get("reason", ""),
+                     "languages": info.get("languages") or [],
+                     "max_dimension": info.get("max_dimension"),
+                     "install": info.get("install")}
+            _probe = probe if probe["available"] else None
+            return {**base, **probe}
         return {**base, **_probe}
 
     def recognize(self, png_bytes: bytes, language: str = "eng") -> OcrResult:
