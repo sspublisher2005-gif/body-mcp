@@ -12,7 +12,7 @@ Body-MCP is a lightweight, local-first [Model Context Protocol](https://modelcon
 you → coding agent (brain) → MCP / permissions gate → Body-MCP (body) → browser · desktop · mic
 ```
 
-## What it can do (v0.3)
+## What it can do (v0.4.0)
 
 | Part | Tools | What it does |
 |---|---|---|
@@ -24,17 +24,17 @@ you → coding agent (brain) → MCP / permissions gate → Body-MCP (body) → 
 | 🔀 Parallel | `hands_parallel` | Bounded parallel tasks on isolated contexts (default max 2). No consequential actions; shared per-service cooldowns |
 | 🦵 Legs | `legs_open_app` | Launch an allowlisted app — user allowlist + fresh approval required |
 | 🌐 Current browser | `attach_browser`, `list_tabs`, `select_tab`, `detach_browser` | Drive the tab **you** already have open, over a loopback CDP connection you start yourself |
-| 🔌 Your own browser | `browser_bridge`, `body_windows` | Drive **your** Edge/Chrome through a one-permission extension (Chromium 136+ forbids a debug port on the default profile); `body_windows` sees your open windows read-only |
+| 🔌 Your own browser | `browser_bridge`, `body_windows` | Drive **your** Edge/Chrome through the extension in `extension/` (Chromium 136+ ignores a debug port on the default profile). **Status: the extension and native-messaging bridge exist and are mock-tested; they have not yet been loaded in a real browser** (`docs/BACKLOG.md`). `body_windows` sees your open windows read-only |
 | 🔒 Privacy session | `privacy_session_start`, `privacy_session_open`, `privacy_session_snapshot`, `privacy_session_end`, `privacy_vpn_connect` | An explicit, isolated, disposable browsing context that keeps nothing in memory, the log or the event stream; `keep_content_local=True` keeps the page *text* on your machine too; the VPN app is driven only with your approval |
 | 🧠 Local worker | `body_local_worker`, `body_local_models` | Summarise / extract / redact / classify text with a model running on **your** machine (Ollama or a GGUF) — nothing leaves the box; the catalogue ranks models against your measured RAM |
 | 🛡 Reflexes | `reflex_verify`, `reflex_ask` | Verify observable outcomes; ask the human yes/no. One approval = one protected action |
 | 📚 Memory | `memory_search`, `memory_write`, `memory_list`, `memory_delete`, `memory_export`, `memory_note` | Local SQLite + FTS5 memory and human-editable Markdown notes. No cloud, no embeddings, no vector DB |
 | 🔬 Research | `research_collect` | Bounded, deduplicated evidence records: URL, title, date, excerpt, retrieval method, verification status |
-| 🖥 Desktop hands | `desktop_inspect`, `desktop_click`, `desktop_type`, `desktop_read_value` | Drive NATIVE Windows apps by control name (UI Automation) - no blind coordinates; clicking/typing need approval |
-| 🎬 Research video | `research_video`, `research_youtube_search` | Read a video's metadata, chapters and OFFICIAL captions (the audio, no model download); find reference videos |
+| 🖥 Desktop hands | `desktop_inspect`, `desktop_click`, `desktop_type`, `desktop_read_value`, `desktop_read_text`, `desktop_click_text` | Drive NATIVE Windows apps by control name (UI Automation) — no blind coordinates; reading OCR text and clicking by OCR word box for apps with no usable tree. Clicking/typing need approval |
+| 🎬 Research video | `research_video`, `research_youtube_search` | Read a video's metadata, chapters and OFFICIAL captions (the caption track; no audio or model download); find reference videos |
 | 🧠 Workflow | `body_workflow_start`, `body_workflow_note`, `body_workflow_report`, `body_lessons` | The ledger of EYES->BRAIN->HANDS->VERIFY, and what we learned from failures |
 | 🖥 Console | `body_console_start`, `body_console_stop` | Optional local activity view (loopback + token): real task timeline, cancel and disconnect |
-| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; `body_focus("browser"\|"windows-desktop"\|"research")` widens the default ~48-tool view to the role you need, or shows all 88 (hidden tools stay callable). An agent that skips them falls back to webfetch |
+| 🧭 Start here | `body_focus`, `body_capabilities` | **Call these first** — `body_capabilities()` tells you what works here and when to use each group; the default view is 20 tools (14.4 KB of schema against 49.9 KB for all 88); `body_focus("browser"|"windows-desktop"|"research"|"all")` widens it to the role you need (hidden tools stay callable by name) |
 | 🩺 Health | `body_status`, `body_events`, `body_cancel`, `body_profile`, `body_models`, `body_recommend`, `body_voice_engines` | Capability states, live event stream, cancellation, system inventory, backend catalogue, a dry-run recommendation and the available speech engines |
 | 🔊 Voice out | `body_speak`, `body_stop_speaking` | Optional Read Aloud with the built-in Windows voice (no download, no network) |
 
@@ -73,9 +73,10 @@ Every tool call passes one authorization decision path (`permissions.py`):
 5. **Audit**: decisions, result states and redacted targets are appended to `audit.log` (plaintext, local, size-capped with one rotation).
 6. **Fail-closed**: if the policy engine cannot decide, the action does not happen.
 
-Reserved-but-unimplemented categories (shell, files, downloads/uploads, TTS) are
-enforced `deny` at the policy layer. VPN control is implemented but `deny` by
-default — you turn it on in your own profile. Nothing here secretly enables them.
+Reserved-but-unimplemented categories (shell, files, downloads/uploads) are
+enforced `deny` at the policy layer. `body_speak` (local TTS) is implemented and
+gated by the `mic` capability; VPN control is implemented but `deny` by default —
+you turn it on in your own profile. Nothing here secretly enables them.
 
 ## Quickstart (5 commands, no optional installs)
 
@@ -183,9 +184,12 @@ the process starts *with* the flag and the port still refuses connections).
 
 What works today for your own window is read-only: `body_windows()` reports the
 visible window titles (no content, no screenshots). Controlling your everyday window
-needs the **extension bridge** - a Chromium extension attaching with `chrome.debugger`
-after you click "Allow", over a validated native-messaging channel. That is the one
-browser piece still to be built; everything else is in place.
+needs the **extension bridge** in `extension/`: a Chromium extension attaching with
+`chrome.debugger` after you click "Connect this tab", over a validated
+native-messaging channel. The extension and bridge code are in place and
+mock-tested, but **they have never been loaded in a real browser** - loading the
+unpacked extension in Edge and allowed one tab is the open step
+(`docs/BACKLOG.md`, item 2).
 
 ## Seeing (vision mode)
 
@@ -396,6 +400,7 @@ the model catalogue.
 |---|---|
 | Browser eyes/hands vs local fixtures + localhost HTTP (429/403/CAPTCHA pages) | **tested for real** |
 | Current-browser CDP attach → select → act → verify → detach | **tested for real** against Chrome 157.0.8103.40 on this machine, headless and headed (`tests/test_attach_real.py`) |
+| `browser_bridge` (extension + native messaging) | **mock-tested only** — never loaded in a real browser; needs Load unpacked + "Connect this tab" in Edge (`docs/BACKLOG.md`) |
 | MCP stdio handshake, tool discovery, tool call, clean shutdown | **tested for real** over a subprocess (`tests/test_mcp_stdio.py`) |
 | Batch/resume/parallel/checkpoint/permission/approval logic | **tested** (unit + integration) |
 | Truthful outcomes, stale refs, checkpoint honesty, audit contents | **tested** (`tests/test_truthfulness.py`) |
@@ -408,7 +413,7 @@ the model catalogue.
 | `privacy_vpn_connect` (Proton VPN) | **mock-tested** — Proton VPN is not installed here, so the button name is unverified |
 | Activity events + console (loopback, token, host/origin checks) | **tested** |
 | Research evidence collection with metadata + dedupe | **tested** against a local fixture; **not** exercised against live sites |
-| Desktop OCR path | logic mock-tested; Tesseract **not installed** here |
+| Desktop OCR / UI Automation | tested for real on Windows with the built-in `Windows.Media.Ocr` + UI Automation (Notepad 7/7 acceptance, Character Map OCR read + click); Tesseract **not installed** here |
 | Microphone / Whisper | mock-tested only — never run on your mic (doctor reports the visible input devices) |
 | Live web (Reddit, X, Instagram…) | not exercised; those platforms need their own authorised access path |
 | Text-to-speech on non-Windows | not implemented (the default engine is the Windows system voice) |

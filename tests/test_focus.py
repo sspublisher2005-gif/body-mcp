@@ -16,8 +16,9 @@ def test_default_focus_is_core():
     assert "body_capabilities" in names
     assert "body_tool_search" in names
     assert "body_failure_context" in names
-    assert "hands_click" in names
+    assert "hands_batch" in names
     assert "desktop_click" in names
+    assert "hands_click" not in names  # page atoms are hidden by default
 
 
 def test_focus_widens_and_restores_the_list():

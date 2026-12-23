@@ -11,12 +11,12 @@ from __future__ import annotations
 
 # The work loop, stated once as a tool the agent can call.
 LOOP = [
-    "EYES: eyes_see_browser / eyes_see_desktop / desktop_watch_read / research_video",
-    "BRAIN: decide the next SINGLE action, record it with body_workflow_note",
-    "HANDS: hands_* (one action) / desktop_click / desktop_click_text / desktop_type",
+    "EYES: eyes_see_browser / eyes_see_desktop / desktop_read_text - look before acting",
+    "BRAIN: decide the next SINGLE action; planning and writing code are yours, not the body's",
+    "HANDS: desktop_click / desktop_click_text / desktop_type / hands_batch; body_focus('browser') adds the page atoms",
     "VERIFY: reflex_verify (or the tool's data.verification.status) - UNCONFIRMED is not done",
-    "LEARN: body_lessons before repeating a failed attempt",
-    "REPORT: body_workflow_report with the evidence chain",
+    "WIDEN: body_focus('browser'|'windows-desktop'|'research'|'all') or body_tool_search(query) for the other 68 tools",
+    "REPORT: state what was CONFIRMED and what was not - never call an unverified step done",
 ]
 
 # WHY each group exists — the "when", not the "what". These strings are also
@@ -93,15 +93,14 @@ def _desktop_backend() -> str:
 
 # Tool names this manifest tells the agent to call. Every one MUST be in the
 # default view; otherwise the agent is told to use a tool its client cannot see.
+# The rest of the registry is reached through body_focus()/body_tool_search().
 ADVERTISED_TOOLS = {
     "body_capabilities", "body_tool_search", "body_failure_context", "body_focus",
-    "body_status", "body_lessons", "body_workflow_note", "body_workflow_report",
-    "reflex_ask", "reflex_verify", "memory_search", "memory_write",
-    "eyes_see_browser", "eyes_see_desktop", "desktop_watch_read", "research_video",
-    "hands_click", "hands_type", "hands_open", "hands_press", "hands_scroll",
-    "hands_batch", "desktop_click", "desktop_click_text", "desktop_read_text",
-    "desktop_type", "browser_bridge",
-    "research_any", "research_source", "research_collect",
+    "body_status", "body_cancel", "reflex_ask", "reflex_verify",
+    "eyes_see_browser", "eyes_see_desktop",
+    "desktop_inspect", "desktop_read_text", "desktop_read_value",
+    "desktop_click", "desktop_click_text", "desktop_type",
+    "hands_batch", "browser_bridge", "attach_browser", "body_open_external",
 }
 
 
@@ -130,10 +129,10 @@ def build(status: dict, visible: set[str] | None = None) -> dict:
             "work_loop": LOOP,
             "use_instead_of_web_tools": {
                 "why": ("if I can read a page or research a source with a body tool, "
-                        "I must not reach for webfetch/websearch instead"),
-                "tools": [name for name in ("eyes_see_browser", "research_any",
-                                            "research_source", "research_video",
-                                            "research_collect")
+                        "I must not reach for webfetch/websearch instead. Research, "
+                        "memory and video tools are outside the default view: widen with "
+                        "body_focus('research') or find them with body_tool_search."),
+                "tools": [name for name in ("eyes_see_browser",)
                           if visible is None or name in visible],
             },
             "when_to_use": WHEN,
@@ -145,13 +144,12 @@ def build(status: dict, visible: set[str] | None = None) -> dict:
                          "back the moment the user touches the mouse or keyboard."),
                 "safe_while_the_user_works": [
                     "eyes_see_browser", "eyes_see_desktop", "desktop_read_text",
-                    "desktop_read_value", "desktop_inspect", "body_windows",
-                    "research_any", "research_source", "research_collect",
-                    "memory_search", "memory_write", "body_status", "body_capabilities",
+                    "desktop_read_value", "desktop_inspect", "body_status",
+                    "body_capabilities",
                 ],
                 "takes_the_mouse_or_keyboard": [
-                    "hands_click", "hands_type", "desktop_click", "desktop_click_text",
-                    "desktop_type", "legs_open_app",
+                    "desktop_click", "desktop_click_text", "desktop_type",
+                    "hands_batch",
                 ],
             },
             "available_here": usable,

@@ -136,8 +136,16 @@ def test_the_content_is_redacted_locally_when_a_worker_exists(monkeypatch):
 
 
 def test_preflight_tool_is_exposed():
+    # Registered, and one body_focus call away: it is not in the 20-tool default
+    # view, so a client that fixes its list widens before calling it.
+    from body_mcp import focus
+
     async def names():
-        tools = await server.mcp.list_tools()
+        focus.set_focus("all")
+        try:
+            tools = await server.mcp.list_tools()
+        finally:
+            focus.set_focus("core")
         return [tool.name for tool in tools]
 
     assert "body_privacy_preflight" in asyncio.run(names())

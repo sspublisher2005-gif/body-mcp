@@ -69,8 +69,8 @@ def test_stdio_handshake_tool_discovery_and_clean_shutdown():
         _send(proc, {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         listed = _read_message(proc)
         names = {t["name"] for t in listed["result"]["tools"]}
-        # The default view is CORE (~14 control-plane tools) to keep the schema
-        # small; the full registry is one body_focus call away.
+        # The default view is CORE (20 tools) to keep the schema small; the
+        # full registry is one body_focus call away.
         assert "body_focus" in names, sorted(names)
         _send(proc, {"jsonrpc": "2.0", "id": 20, "method": "tools/call",
                      "params": {"name": "body_focus", "arguments": {"mode": "all"}}})

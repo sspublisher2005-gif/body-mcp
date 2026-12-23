@@ -4,10 +4,15 @@ Problem: 88 tool schemas flood the agent's context and make tool selection
 worse (the exact reason an agent reached for webfetch instead of the body).
 
 Solution: BodyMCPServer.list_tools() consults this module. The default view is
-CORE (48 control-plane tools), measured at 32.3 KB of tool JSON against 57.9 KB
-for all 88 (schema chars, not tokens). An agent widens it with
-body_focus("browser"|"windows-desktop"|"research"|"all") and the server
-re-lists via notifications/tools/list_changed.
+CORE (20 tools: control plane, eyes, native desktop, batch, browser entry),
+measured at 14.4 KB of tool JSON against 49.9 KB for all 88 (wire bytes, not
+tokens). An agent widens it with body_focus("browser"|"windows-desktop"|
+"research"|"all") and the server re-lists via notifications/tools/list_changed.
+
+Why so small: the default view is paid for on EVERY turn. Research, memory,
+voice, privacy, workflow, console and the browser page atoms stay registered
+and discoverable through body_tool_search(), but they are not forced into the
+first prompt of a user who only wants the desktop driven.
 
 Hidden tools are NOT deleted and remain callable by name — focus is a view.
 body_tool_search() deliberately searches the FULL registry, so a narrow default
@@ -20,27 +25,19 @@ from __future__ import annotations
 # tools/list cannot call a hidden tool, so "callable by name" was a lie in
 # OpenCode. Narrow roles are opt-in via body_focus(), not the default.
 CORE = {
-    # control plane
-    "body_capabilities", "body_status", "body_context_report", "body_events",
-    "body_cancel", "body_focus", "body_tool_search", "body_failure_context",
-    "body_lessons", "body_profile", "body_privacy_preflight",
-    "body_workflow_note", "body_workflow_report",
-    "body_consent_grant", "body_consent_revoke", "body_consent_list",
-    "reflex_ask", "reflex_verify", "memory_search", "memory_write",
+    # control plane: everything the handshake or body_capabilities() tells an
+    # agent to call. A client that fixes tools/list at connect must see these.
+    "body_capabilities", "body_status", "body_cancel", "body_focus",
+    "body_tool_search", "body_failure_context", "reflex_ask", "reflex_verify",
     # eyes (the first step of the loop)
-    "eyes_see_browser", "eyes_see_desktop", "research_video",
-    # hands
-    "hands_open", "hands_click", "hands_type", "hands_press", "hands_scroll",
-    "hands_batch", "browser_bridge", "attach_browser", "detach_browser",
-    "list_tabs", "select_tab",
-    # native desktop
-    "desktop_inspect", "desktop_click", "desktop_type", "desktop_read_value",
-    "desktop_read_text", "desktop_click_text",
-    "desktop_monitors", "desktop_watch_read", "body_windows",
-    # the only way to put a page in the user's own browser with no extension
-    "body_open_external",
-    # research (the manifest tells the agent to use these instead of webfetch)
-    "research_sources", "research_source", "research_any", "research_collect",
+    "eyes_see_browser", "eyes_see_desktop",
+    # the browser the user actually uses: CDP attach or the extension bridge
+    "browser_bridge", "attach_browser", "body_open_external",
+    # native desktop - the zero-install UIA/OCR path
+    "desktop_inspect", "desktop_read_text", "desktop_click",
+    "desktop_click_text", "desktop_type", "desktop_read_value",
+    # one validated call for a whole browser sequence
+    "hands_batch",
 }
 
 FOCUS = {
