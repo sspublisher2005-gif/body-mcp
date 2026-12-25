@@ -20,50 +20,139 @@ def _messagebox_yesno(question: str) -> bool:
     ) == 6  # IDYES
 
 
-async def verify(expected: str) -> dict:
-    """Check whether expected text/element appeared in the current page (or desktop)."""
+async def verify(expected: str = "", selector: str = "", visible: bool = True,
+                 url_contains: str = "", url_changed_from: str = "",
+                 title_contains: str = "", expect_status: int = 0,
+                 no_console_errors: bool = False,
+                 no_failed_requests: bool = False) -> dict:
+    """Assert facts about the current page (or desktop text as a fallback).
+
+    Back-compatible: reflex_verify("text") checks that the text is visible (page
+    first, then desktop OCR). Each additional argument is its own assertion, so a
+    call like reflex_verify(url_contains="/done", no_console_errors=True) proves
+    both. Every assertion carries evidence; data.status is CONFIRMED only when
+    every assertion passed (FAILED otherwise) and data.assertions lists each one.
+    """
     expected = (expected or "").strip()
-    if not expected:
+    page_checks = [selector, url_contains, url_changed_from, title_contains,
+                   expect_status, no_console_errors, no_failed_requests]
+    if not expected and not any(page_checks) and not selector:
         return {"success": False, "message": "expected must be non-empty",
                 "data": {"expected": expected}}
+
+    assertions: list[dict] = []
+
+    def add(check: str, passed: bool, evidence, expected_value=None) -> None:
+        entry: dict = {"check": check, "passed": bool(passed), "evidence": evidence}
+        if expected_value is not None:
+            entry["expected"] = expected_value
+        assertions.append(entry)
+
     evidence = None
     found = False
     source = None
+
+    page = None
+    page_error = None
     try:
         page = await browser.ensure_page()
-        if page.url and page.url != "about:blank":
-            text = await page.locator("body").inner_text(timeout=4000)
-            lowered = text.lower()
-            index = lowered.find(expected.lower())
-            if index >= 0:
-                found = True
-                source = page.url
-                start = max(0, index - 60)
-                evidence = text[start:index + len(expected) + 60].replace("\n", " ")
-    except Exception:
-        pass  # fall back to desktop below
+    except Exception as exc:
+        page_error = f"{type(exc).__name__}: {exc}"
 
-    if not found:
-        try:
-            from . import eyes
-            result = await asyncio.to_thread(eyes.see_desktop)
-            if result.get("success"):
-                text = result["data"].get("text", "")
+    if expected:
+        if page is not None and page.url and page.url != "about:blank":
+            try:
+                text = await page.locator("body").inner_text(timeout=4000)
                 index = text.lower().find(expected.lower())
                 if index >= 0:
                     found = True
-                    source = "desktop-ocr"
+                    source = page.url
                     start = max(0, index - 60)
                     evidence = text[start:index + len(expected) + 60].replace("\n", " ")
-        except Exception:
-            pass
+            except Exception:
+                pass
+        if not found and not any(page_checks):
+            try:
+                from . import eyes
+                result = await asyncio.to_thread(eyes.see_desktop)
+                if result.get("success"):
+                    text = result["data"].get("text", "")
+                    index = text.lower().find(expected.lower())
+                    if index >= 0:
+                        found = True
+                        source = "desktop-ocr"
+                        start = max(0, index - 60)
+                        evidence = text[start:index + len(expected) + 60].replace("\n", " ")
+            except Exception:
+                pass
+        add("text_contains", found, evidence or "text not found", expected)
 
+    browser_wanted = bool(selector or url_contains or url_changed_from or title_contains
+                          or expect_status or no_console_errors or no_failed_requests)
+    if browser_wanted:
+        if page is None:
+            add("browser_page", False, page_error or "no browser page available")
+        else:
+            current_url = page.url or ""
+            if url_contains:
+                add("url_contains", url_contains.lower() in current_url.lower(),
+                    current_url, url_contains)
+            if url_changed_from:
+                add("url_changed_from", current_url != url_changed_from,
+                    current_url, url_changed_from)
+            if title_contains:
+                try:
+                    title = await page.title()
+                except Exception as exc:
+                    add("title_contains", False, f"{type(exc).__name__}: {exc}", title_contains)
+                else:
+                    add("title_contains", title_contains.lower() in (title or "").lower(),
+                        title, title_contains)
+            if selector:
+                try:
+                    is_vis = await page.locator(selector).first.is_visible()
+                    add("element_visible" if visible else "element_hidden",
+                        is_vis if visible else not is_vis, selector, bool(visible))
+                except Exception as exc:
+                    add("element_visible" if visible else "element_hidden", False,
+                        f"{type(exc).__name__}: {exc}", selector)
+            diag = None
+            if expect_status or no_console_errors or no_failed_requests:
+                try:
+                    diag = await browser.current_diagnostics(page)
+                except Exception:
+                    diag = None
+            if expect_status:
+                got = (diag or {}).get("last_http_status")
+                add("http_status", got == int(expect_status),
+                    f"last HTTP status = {got}", int(expect_status))
+            if no_console_errors:
+                errs = (diag or {}).get("console_errors") or []
+                detail = f"{len(errs)} console error(s)"
+                if errs:
+                    detail += f", first: {errs[0].get('text')!r}"
+                add("no_console_errors", len(errs) == 0, detail)
+            if no_failed_requests:
+                fails = (diag or {}).get("failed_requests") or []
+                detail = f"{len(fails)} failed request(s)"
+                if fails:
+                    detail += f", first: {fails[0].get('url')!r}"
+                add("no_failed_requests", len(fails) == 0, detail)
+
+    all_passed = all(item["passed"] for item in assertions)
+    failed_names = [item["check"] for item in assertions if not item["passed"]]
+    if all_passed:
+        message = (f"all {len(assertions)} assertion(s) passed" if len(assertions) > 1
+                   else ("expected text is present" if expected else "assertion passed"))
+    else:
+        message = f"assertion(s) failed: {', '.join(failed_names)}"
     return {
         "success": True,
-        "found": found,
-        "message": ("expected text is present" if found
-                    else "expected text NOT found — action may have failed"),
-        "data": {"expected": expected, "evidence": evidence, "source": source},
+        "found": all_passed,
+        "message": message,
+        "data": {"expected": expected, "evidence": evidence, "source": source,
+                 "status": "CONFIRMED" if all_passed else "FAILED",
+                 "assertions": assertions},
     }
 
 

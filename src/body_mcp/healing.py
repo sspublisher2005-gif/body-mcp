@@ -9,6 +9,37 @@ from __future__ import annotations
 MAX_RETRIES = 3
 
 
+def quick_context(tool: str = "", message: str = "") -> dict:
+    """Cheap context attached automatically to any failed tool result.
+
+    No storage, no model, no side effects: a hint if the message matches the
+    error catalog, plus the open page's URL and its recent errors so the agent
+    does not have to call body_failure_context() first. The full diagnosis
+    (past lessons, retry loop) stays in healing.context().
+    """
+    hint = ""
+    try:
+        from . import lessons
+
+        hint = lessons.hint_for("", message) or ""
+    except Exception:
+        hint = ""
+    page = None
+    try:
+        from . import browser
+
+        page = browser.peek_diagnostics()
+    except Exception:
+        page = None
+    out: dict = {"tool": tool,
+                 "retry_rule": "stop after 3 attempts; a retry must CHANGE something, not repeat"}
+    if hint:
+        out["hint"] = hint
+    if page:
+        out["browser"] = page
+    return out
+
+
 def context(code: str, tool: str = "", message: str = "", attempt: int = 0) -> dict:
     from . import lessons
 

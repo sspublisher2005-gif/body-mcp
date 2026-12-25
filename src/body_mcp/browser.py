@@ -52,7 +52,142 @@ def _bump_navigation() -> None:
     REF_MAP.clear()
 
 
+_WIRED_DIAG: set[int] = set()
+_DIAG: dict[int, "_PageDiag"] = {}
+
+
+class _PageDiag:
+    """Bounded record of what the page reported since its last navigation.
+
+    The agent needs console errors and failed requests to know WHY a page looks
+    wrong; collecting them at the source is cheaper than asking it to open
+    DevTools. Every list is capped so a chatty page cannot bloat a reply.
+    """
+
+    MAX = 25
+
+    def __init__(self) -> None:
+        self.console_errors: list[dict] = []
+        self.console_warnings: list[dict] = []
+        self.page_errors: list[dict] = []
+        self.failed_requests: list[dict] = []
+        self.http_errors: list[dict] = []
+        self.dialogs: list[dict] = []
+        self.last_status: int | None = None
+
+    def reset(self) -> None:
+        self.console_errors.clear()
+        self.page_errors.clear()
+        self.failed_requests.clear()
+        self.http_errors.clear()
+        self.dialogs.clear()
+
+    def as_dict(self) -> dict:
+        return {
+            "console_errors": list(self.console_errors),
+            "console_warnings": list(self.console_warnings),
+            "page_errors": list(self.page_errors),
+            "failed_requests": list(self.failed_requests),
+            "http_errors": list(self.http_errors),
+            "dialogs": list(self.dialogs),
+            "last_http_status": self.last_status,
+        }
+
+
+def _diag_for(page) -> _PageDiag:
+    key = id(page)
+    diag = _DIAG.get(key)
+    if diag is None:
+        diag = _DIAG[key] = _PageDiag()
+    return diag
+
+
+def _clip(value, limit: int = 300) -> str:
+    return " ".join(str(value or "").split())[:limit]
+
+
+def _clean_url(url: str) -> str:
+    try:
+        from . import permissions
+
+        return permissions.redact_target(url)
+    except Exception:
+        return (url or "").split("?")[0]
+
+
+def _wire_diagnostics(page) -> None:
+    """Attach once per page: console errors/warnings, uncaught JS errors, failed
+    requests, HTTP >= 400 responses and JS dialogs."""
+    key = id(page)
+    if key in _WIRED_DIAG:
+        return
+    _WIRED_DIAG.add(key)
+    diag = _diag_for(page)
+
+    def push(bucket: list, item: dict) -> None:
+        bucket.append(item)
+        if len(bucket) > _PageDiag.MAX:
+            del bucket[: len(bucket) - _PageDiag.MAX]
+
+    def on_console(msg) -> None:
+        try:
+            kind = (msg.type or "").lower()
+            text = _clip(msg.text)
+            if kind == "error":
+                push(diag.console_errors, {"text": text})
+            elif kind == "warning":
+                push(diag.console_warnings, {"text": text})
+        except Exception:
+            pass
+
+    def on_pageerror(exc) -> None:
+        push(diag.page_errors, {"message": _clip(exc)})
+
+    def on_requestfailed(req) -> None:
+        try:
+            failure = None
+            try:
+                failure = req.failure
+            except Exception:
+                failure = None
+            push(diag.failed_requests,
+                 {"method": req.method, "url": _clean_url(req.url),
+                  "failure": _clip(failure or "request failed", 160)})
+        except Exception:
+            pass
+
+    def on_response(resp) -> None:
+        try:
+            status = int(resp.status)
+            req = resp.request
+            if getattr(req, "resource_type", "") == "document":
+                diag.last_status = status
+            if status >= 400:
+                push(diag.http_errors,
+                     {"status": status, "method": req.method, "url": _clean_url(resp.url)})
+        except Exception:
+            pass
+
+    def on_dialog(dialog) -> None:
+        with contextlib.suppress(Exception):
+            push(diag.dialogs, {"type": dialog.type, "message": _clip(dialog.message),
+                                "action": "dismissed"})
+        # Dismiss, never accept: an unexpected alert/confirm must not block the
+        # page and must not be auto-approved; the agent sees it in diagnostics.
+        with contextlib.suppress(Exception):
+            asyncio.get_running_loop().create_task(dialog.dismiss())
+
+    page.on("console", on_console)
+    page.on("pageerror", on_pageerror)
+    page.on("requestfailed", on_requestfailed)
+    page.on("response", on_response)
+    page.on("dialog", on_dialog)
+
+
 def _wire_navigation_listener(page) -> None:
+    _wire_diagnostics(page)
+    diag = _diag_for(page)
+
     def _on_nav(frame):
         try:
             main = page.main_frame
@@ -60,8 +195,36 @@ def _wire_navigation_listener(page) -> None:
             main = None
         if main is None or frame == main:
             _bump_navigation()
+            diag.reset()
 
     page.on("framenavigated", _on_nav)
+
+
+async def current_diagnostics(page=None) -> dict:
+    """The page's diagnostics snapshot (console errors, failed requests, dialogs)."""
+    if page is None:
+        page = await ensure_page()
+    return _diag_for(page).as_dict()
+
+
+def peek_diagnostics() -> dict | None:
+    """Compact diagnostics for the page that is ALREADY open; never launches one."""
+    from .attach import current_page as _attached_page
+
+    page = _attached_page()
+    if page is None or page.is_closed():
+        page = _page if (_page is not None and not _page.is_closed()) else None
+    if page is None:
+        return None
+    d = _diag_for(page).as_dict()
+    return {
+        "url": _clean_url(page.url),
+        "last_http_status": d["last_http_status"],
+        "console_errors": d["console_errors"][:3],
+        "failed_requests": d["failed_requests"][:3],
+        "http_errors": d["http_errors"][:3],
+        "dialogs": d["dialogs"][:3],
+    }
 
 
 async def _launch_managed_browser():
@@ -159,6 +322,7 @@ async def new_isolated_context():
         await _launch_managed_browser()
     context = await _browser.new_context()
     page = await context.new_page()
+    _wire_diagnostics(page)
     return context, page
 
 
@@ -181,20 +345,26 @@ async def shutdown_browser() -> None:
 
 
 async def goto_with_response(url: str, timeout_ms: int = 30000, page=None,
-                             settle_ms: int = 0) -> dict:
+                             settle_ms: int = 0, wait_until: str = "load") -> dict:
     """Navigate and return status/headers for restriction classification.
     With page=None, navigates the shared page; otherwise the given page.
 
     `settle_ms` (0..2000) is an optional bounded wait after `load` for pages
     whose content is rendered by JavaScript. It is off by default so ordinary
     pages stay fast; an agent can ask for it when a first read shows 'Loading'.
+    `wait_until` passes through to Playwright: load | domcontentloaded | networkidle.
     """
+    if wait_until not in ("load", "domcontentloaded", "networkidle"):
+        raise ValueError(f"wait_until must be load, domcontentloaded or networkidle "
+                         f"(got {wait_until!r})")
     if page is None:
         page = await ensure_page()
-    response = await page.goto(url, wait_until="load", timeout=timeout_ms)
+    response = await page.goto(url, wait_until=wait_until, timeout=timeout_ms)
     if settle_ms > 0:
         await page.wait_for_timeout(min(int(settle_ms), 2000))
     status = response.status if response else None
+    if status is not None:
+        _diag_for(page).last_status = int(status)
     retry_after = None
     if response:
         try:
@@ -277,11 +447,18 @@ async def snapshot_page(page=None, build_refs: bool = True) -> dict:
                 if (n++ > 400) break;
                 const tag = el.tagName.toLowerCase();
                 const visible = !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+                let box = null;
+                try {
+                    const r = el.getBoundingClientRect();
+                    if (visible) box = [Math.round(r.left), Math.round(r.top),
+                                        Math.round(r.width), Math.round(r.height)];
+                } catch (e) {}
                 const base = {
                     id: el.id || '',
                     name_attr: el.getAttribute('name') || '',
                     testid: el.getAttribute('data-testid') || '',
                     visible,
+                    box,
                 };
                 let payload;
                 if (tag === 'a') {
@@ -338,13 +515,18 @@ async def snapshot_page(page=None, build_refs: bool = True) -> dict:
             REF_MAP[ref] = {"ref": ref, "epoch": epoch, **el}
         entry_ref = ref if build_refs else None
         if kind == "link":
-            links.append({k: v for k, v in (("ref", entry_ref), ("text", el.get("text", "")),
-                                            ("href", el.get("href", ""))) if v is not None})
+            link_entry = {k: v for k, v in (("ref", entry_ref), ("text", el.get("text", "")),
+                                            ("href", el.get("href", ""))) if v is not None}
+            if el.get("box") is not None:
+                link_entry["box"] = el["box"]
+            links.append(link_entry)
         elif kind == "button":
             text = el.get("text", "")
             button_entry = {"text": text, "dangerous": safety.is_dangerous_label(text)}
             if build_refs:
                 button_entry["ref"] = ref
+            if el.get("box") is not None:
+                button_entry["box"] = el["box"]
             buttons.append(button_entry)
         else:
             sensitive = safety.is_sensitive_field(
@@ -357,6 +539,8 @@ async def snapshot_page(page=None, build_refs: bool = True) -> dict:
                            "value": "***" if sensitive else None}
             if build_refs:
                 input_entry["ref"] = ref
+            if el.get("box") is not None:
+                input_entry["box"] = el["box"]
             inputs.append(input_entry)
     scan = safety.scan_text(full_text)
     return {
@@ -369,6 +553,7 @@ async def snapshot_page(page=None, build_refs: bool = True) -> dict:
         "buttons": buttons,
         "inputs": inputs,
         "forms": form_info,
+        "diagnostics": _diag_for(page).as_dict(),
         "safety": scan,
         "sensitive_mode": scan["sensitive"],
         "restricted": scan["restricted"],

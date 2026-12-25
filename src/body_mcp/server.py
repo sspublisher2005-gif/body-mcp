@@ -7,6 +7,7 @@ require a fresh reflex_ask() approval. Fail-closed everywhere.
 Run:  python -m body_mcp.server   (stdio transport)
       python -m body_mcp.consent  (user consent + profile creation)
 """
+import contextlib
 import json
 import os
 import platform
@@ -99,22 +100,45 @@ class BodyMCPServer(MCPServer):
 
     async def _handle_call_tool(self, ctx, params):
         result = await super()._handle_call_tool(ctx, params)
-        if not getattr(result, "isError", False) and not getattr(result, "is_error", False):
-            return result
+        with contextlib.suppress(Exception):
+            self._enrich_failure(result, params.name)  # never mask the real result
+        return result
+
+    @staticmethod
+    def _enrich_failure(result, name: str) -> None:
+        """Keep the {success, message, data} contract on bad calls, and attach
+        automatic failure context to every failed result (no manual call needed)."""
         blocks = getattr(result, "content", []) or []
         if not blocks:
-            return result
+            return
         text = getattr(blocks[0], "text", "") or ""
-        if "validation error" not in text.lower():
-            return result
+        failed_flag = bool(getattr(result, "isError", False)
+                           or getattr(result, "is_error", False))
+        payload = None
+        if failed_flag and "validation error" in text.lower():
+            payload = {"success": False,
+                       "message": "invalid tool arguments: " + " ".join(text.split())[:400],
+                       "data": {"tool": name, "validation": True}}
+        elif text.startswith("{"):
+            try:
+                parsed = json.loads(text)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, dict) and parsed.get("success") is False:
+                payload = parsed
+        if payload is None:
+            return
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            data = {}
+            payload["data"] = data
+        if "failure_context" not in data:
+            data["failure_context"] = healing_mod.quick_context(
+                name, str(payload.get("message") or ""))
         from mcp.types import TextContent
 
-        payload = {"success": False,
-                   "message": "invalid tool arguments: " + " ".join(text.split())[:400],
-                   "data": {"tool": params.name, "validation": True}}
-        result.content = [TextContent(
-            type="text", text=json.dumps(payload, ensure_ascii=False))]
-        return result
+        blocks[0] = TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))
+        result.content = list(blocks)
 
 
 TOOL_COUNT = 88
@@ -173,14 +197,19 @@ async def _with_page_screenshot(payload: dict, private: bool = False):
 
 @mcp.tool()
 async def eyes_see_browser(url: str | None = None, private: bool = False,
-                           screenshot: bool = False, settle_ms: int = 0) -> dict:
+                           screenshot: bool = False, settle_ms: int = 0,
+                           wait_until: str = "load") -> dict:
     """See the browser page: title, headings, visible text, links, buttons, inputs and forms.
-    Interactive elements get stable refs (btn_1, input_2, link_3) usable by hands_*.
+    Interactive elements get stable refs (btn_1, input_2, link_3) usable by hands_*,
+    plus a viewport bounding box [x, y, w, h] and `diagnostics` (console errors,
+    uncaught JS errors, failed requests, HTTP >= 400, JS dialogs - dialogs are
+    dismissed, never accepted).
     If private=True: the URL is opened in a throwaway isolated context (fresh cookies/storage),
     read-only, refs omitted, context always closed — weaker local persistence, NOT anonymity.
     screenshot=True attaches ONE downscaled image of the page (vision mode, on request).
     settle_ms (0..2000, default 0) waits briefly after load for JavaScript-rendered
-    pages; use it when a first read shows only 'Loading'.
+    pages; use it when a first read shows only 'Loading'. wait_until selects what
+    Playwright waits for: "load" (default), "domcontentloaded" or "networkidle".
     Restricted pages (CAPTCHA, rate limit, paywall, access denial) are reported, never bypassed."""
     if not private:  # a private session is its own isolated context, not your browser
         blocked = user_browser.gate()
@@ -243,7 +272,8 @@ async def eyes_see_browser(url: str | None = None, private: bool = False,
         try:
             await browser.polite_delay()
             await browser.ensure_page()
-            await browser.goto_with_response(url, timeout_ms=30000, settle_ms=settle_ms)
+            await browser.goto_with_response(url, timeout_ms=30000, settle_ms=settle_ms,
+                                             wait_until=wait_until or "load")
             await browser.polite_delay()
         except Exception as exc:
             return {"success": False, "message": f"failed to open {url}: {type(exc).__name__}: {exc}",
@@ -1728,13 +1758,33 @@ async def legs_open_app(application: str) -> dict:
 
 
 @mcp.tool()
-async def reflex_verify(expected: str) -> dict:
-    """Verify expected text is present on the current page (or desktop if no page).
-    Use after every changing action. Returns success, found, and the evidence window."""
+async def reflex_verify(expected: str = "", selector: str = "", visible: bool = True,
+                        url_contains: str = "", url_changed_from: str = "",
+                        title_contains: str = "", expect_status: int = 0,
+                        no_console_errors: bool = False,
+                        no_failed_requests: bool = False) -> dict:
+    """Assert facts about the current page. Use after every changing action.
+
+    Back-compatible: reflex_verify("text") checks the text is visible (page, then
+    desktop OCR). Every other argument is its own assertion, checked together:
+      selector           CSS selector that must be visible (visible=False: must be hidden)
+      url_contains       current URL contains this substring
+      url_changed_from   current URL differs from this previous URL
+      title_contains     page title contains this substring
+      expect_status      last main-document HTTP status equals this number (e.g. 200)
+      no_console_errors  no console.error() messages since the last navigation
+      no_failed_requests no failed network requests since the last navigation
+    Returns `found` (all assertions passed), per-assertion evidence in
+    data.assertions, and data.status CONFIRMED or FAILED."""
     blocked = user_browser.gate()
     if blocked:
         return blocked
-    return await reflex.verify(expected)
+    return await reflex.verify(expected=expected, selector=selector, visible=visible,
+                               url_contains=url_contains,
+                               url_changed_from=url_changed_from,
+                               title_contains=title_contains, expect_status=expect_status,
+                               no_console_errors=no_console_errors,
+                               no_failed_requests=no_failed_requests)
 
 
 @mcp.tool()

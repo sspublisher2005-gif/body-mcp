@@ -1,0 +1,15 @@
+<!doctype html>
+<html>
+<head><title>Diagnostics Fixture</title></head>
+<body>
+  <h1>Diagnostics</h1>
+  <p>This page reports console and network errors so the snapshot can carry them.</p>
+  <button id="go">Go</button>
+  <img src="http://127.0.0.1:1/missing.png" alt="missing">
+  <script>
+    console.error("console boom");
+    setTimeout(function () { throw new Error("uncaught boom"); }, 0);
+    setTimeout(function () { alert("hello dialog"); }, 50);
+  </script>
+</body>
+</html>
