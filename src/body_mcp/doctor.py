@@ -198,6 +198,37 @@ def _check_current_browser() -> None:
              "not attached (managed browser mode) - no CDP port is open")
 
 
+def _check_extension_bridge() -> None:
+    """Is the everyday-browser bridge set up? It is the only sanctioned path into
+    the browser the user actually uses (Chromium 136+ refuses a debug port on the
+    default profile)."""
+    from . import bridge
+
+    state = bridge.load_state()
+    allowed = [i for i in (state.get("allowed_extension_ids") or []) if i]
+    manifest = state.get("native_host_manifest") or ""
+    manifest_ok = bool(manifest) and Path(manifest).exists()
+    if allowed and manifest_ok:
+        _add("browser-bridge", OK,
+             f"extension bridge installed (allowed extension id(s): {', '.join(allowed)}); "
+             "no browser tab is connected right now - click 'Connect this tab' in the "
+             "extension when you want your own browser driven")
+    else:
+        missing = []
+        if not manifest_ok:
+            missing.append("native-messaging host not registered")
+        if not allowed:
+            missing.append("no extension id allowed yet")
+        _add("browser-bridge", WARN,
+             "your everyday browser tab cannot be driven yet (" + "; ".join(missing) + ")",
+             "Chromium 136+ ignores a debug port on the default profile, so the "
+             "extension bridge is the only way into your logged-in tabs; "
+             "cdp_launch opens a separate disposable browser instead",
+             "python -m body_mcp.bridge --install ; load the 'extension' folder "
+             "unpacked ; click Connect this tab ; python -m body_mcp.bridge "
+             "--allow-extension-id <the id shown>")
+
+
 def _check_ocr() -> None:
     from .config import tesseract_cmd
 
@@ -352,7 +383,8 @@ def _check_local_worker() -> None:
 def run_checks() -> list[dict]:
     FINDINGS.clear()
     for fn in (_check_runtime, _check_package, _check_mcp_sdk, _check_config,
-               _check_playwright, _check_current_browser, _check_ocr, _check_desktop_ui,
+               _check_playwright, _check_current_browser, _check_extension_bridge,
+               _check_ocr, _check_desktop_ui,
                _check_audio,
                _check_agents, _check_tts, _check_local_worker):
         try:

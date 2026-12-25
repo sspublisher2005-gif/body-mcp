@@ -55,3 +55,13 @@ def test_connected_detection_lists_both_routes(monkeypatch):
     monkeypatch.setattr("body_mcp.bridge.status", lambda: {"extension_connected": True,
                                                            "tabs": [{"id": 1}]})
     assert user_browser.connected()["source"] == "extension bridge"
+
+
+def test_refusal_names_the_native_host_install_and_the_cdp_limit():
+    # Following the steps without "bridge --install" leaves the extension with no
+    # native-messaging host; and cdp_launch is a separate browser, not this tab.
+    steps = " ".join(user_browser.refusal()["data"]["steps"])
+    assert "body_mcp.bridge --install" in steps
+    assert "--allow-extension-id" in steps
+    note = user_browser.refusal()["data"]["not_the_same_as"]
+    assert "cdp_launch" in note and "SEPARATE" in note

@@ -26,6 +26,15 @@ follows semantic versioning.
   `CLAUDE_HANDOFF_PROMPT.md` and the author handoff/report scripts.
 
 ### Fixed
+- The no-browser refusal skipped `python -m body_mcp.bridge --install` and did not
+  say that `cdp_launch` opens a separate disposable browser, not the user's tab.
+- `body_tool_search` results now mark each tool `hidden` and list `reveal_with`
+  focus modes (plus the reconnect requirement), instead of claiming hidden tools
+  stay callable by name.
+- `doctor` gained a `browser-bridge` check: whether the native host is installed
+  and an extension id allowed, with the exact setup commands.
+- `research_any` / `research_video` docstrings state their real limits (thin
+  public-API picker; captions may be blocked, never invented).
 - Window rectangles were DPI-virtualized on scaled displays (clipped OCR region,
   short clicks); geometry reads now set per-monitor awareness first.
 - Point-click gate required zero input across the whole scan (refused every time

@@ -19,11 +19,18 @@ def refusal() -> dict:
                 ("In your browser (Chrome, Edge, Brave, Vivaldi or Opera): open "
                  "chrome://extensions (edge://extensions for Edge) and enable Developer mode"),
                 "Load unpacked -> select the 'extension' folder of this repository",
+                ("Run once: python -m body_mcp.bridge --install  (registers the "
+                 "native-messaging host for Chrome/Edge)"),
                 ("Click the bridge icon on the tab you want the body to use -> "
-                 "'Connect this tab' (the browser's own debugging bar appears)"),
+                 "'Connect this tab' (the browser's own debugging bar appears); "
+                 "copy the extension id shown in the popup"),
                 ("Run: python -m body_mcp.bridge --allow-extension-id <the id shown> "
                  "-- then the tab is remembered and reattaches after a restart"),
             ],
+            "not_the_same_as": ("python -m body_mcp.cdp_launch opens a SEPARATE "
+                                "disposable browser with a debug port - not this tab "
+                                "and not your logged-in profile. Use it only when a "
+                                "fresh browser is fine, then attach_browser() to it."),
             "revoke": "click 'Disconnect & forget' in the extension popup at any time",
             "note": ("the body never logs in, types credentials, posts, votes or "
                      "bypasses access controls"),

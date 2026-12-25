@@ -1178,8 +1178,9 @@ async def research_video(url: str, max_lines: int = 40) -> dict:
     OFFICIAL caption track as a timestamped transcript.
 
     The captions are the video's own track, so the audio is read without downloading
-    a speech model. If a video has no captions, the tool says so instead of inventing
-    a transcript (local transcription is a separate, explicit opt-in).
+    a speech model. If a video has no captions, or the platform blocks the caption
+    track (rate limit / region), the tool reports that exact reason - it never
+    invents a transcript. Local transcription is a separate, explicit opt-in.
     Everything is read-only and public-page only."""
     allowed = permissions.check("public_web", tool="research_video", target=url[:80],
                                 risk="low", action="collect video evidence and captions")
@@ -1589,6 +1590,11 @@ async def research_any(query: str, sources: list[str] | None = None, limit: int 
     """Search several sources with a fallback chain: if one API is closed, try the next
     best one, including the public search page in the browser.
 
+    This is a thin picker over public APIs (Hacker News first, then Reddit, GitHub
+    issues, Stack Overflow, Wikipedia, YouTube). For general web research use your
+    host's own web search/fetch; this tool is for quick, read-only evidence records
+    and says exactly which sources it tried and why each failed.
+
     Read-only: no account is used, nothing is posted, nothing is clicked in your
     session. (If you want your own logged-in session searched, connect the extension
     bridge - that is your one-click choice, never done silently.)"""
@@ -1845,11 +1851,20 @@ async def body_tool_search(query: str, limit: int = 5) -> dict:
 
     tools = await MCPServer.list_tools(mcp)  # unfiltered: hidden tools must be findable
     found = focus_mod.search_tools(tools, query, k=max(1, min(int(limit), 10)))
+    visible = {tool.name for tool in await mcp.list_tools()}
+    for row in found:
+        # A hidden tool cannot be called by name in clients that pin tools/list
+        # (OpenCode does): say which focus mode reveals it instead of pretending.
+        row["hidden"] = row["tool"] not in visible
+        row["reveal_with"] = focus_mod.reveal_modes(row["tool"])
     return {"success": bool(found),
             "message": (f"{len(found)} tool(s) match {query!r}" if found
                         else f"no tool matched {query!r} — try body_capabilities()"),
-            "data": {"results": found, "note": "local keyword relevance; hidden tools "
-                                              "remain callable by name"}}
+            "data": {"results": found,
+                     "note": ("local keyword relevance. If a result is hidden, call "
+                              "body_focus(mode=reveal_with[0]) and reconnect your "
+                              "client if it pinned tools/list at connect - only then "
+                              "can it call that tool by name")}}
 
 
 @mcp.tool()

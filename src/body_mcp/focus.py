@@ -101,6 +101,17 @@ def visible_tools(names) -> list:
     return [name for name in names if name in keep]
 
 
+def reveal_modes(name: str) -> list[str]:
+    """Which focus modes show a tool. 'core' is the default view; hidden tools
+    need one of these (plus a client reconnect if the client pinned tools/list)."""
+    if name in CORE:
+        return ["core"]
+    modes = [mode for mode in ("browser", "windows-desktop", "research")
+             if name in (FOCUS.get(mode) or set())]
+    modes.append("all")
+    return modes
+
+
 def search_tools(tools, query: str, k: int = 5) -> list[dict]:
     """Relevance-ranked tool discovery from names + descriptions (no external API).
 
