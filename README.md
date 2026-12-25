@@ -423,12 +423,12 @@ Run the whole acceptance suite yourself:
 ```powershell
 python scripts/acceptance.py                 # real checks, honest statuses
 python scripts/acceptance.py --allow-mic     # + a 5-second microphone recording
-python scripts/campaign.py --runs 3          # the full QA campaign -> reports/qa-campaign/
+python scripts/campaign.py --runs 3          # the full QA campaign (writes reports/qa-campaign/ locally)
 python scripts/measure.py                    # startup, latency and payload sizes
 ```
 
-The QA campaign results live in `reports/qa-campaign/` (`test-report.md`,
-`test-matrix.csv`, `defects.md`, `environment-report.md`).
+The QA campaign writes its results to `reports/qa-campaign/` on your machine; they
+are not committed to the repository.
 
 ## Measured performance (scripts/benchmark.py, local fixtures, 5 reps each)
 

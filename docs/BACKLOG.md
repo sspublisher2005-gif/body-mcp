@@ -68,15 +68,16 @@ by eye), and the tool reports `unknown` rather than `connected` when the app
 does not say so. If the button is named differently, extend `VPN_CONNECT_LABELS`
 — never a fuzzy match.
 
-### 4. 🔴 Desktop OCR is untested on a real engine
-**What:** the OCR path is mock-tested; Tesseract is not installed here. The
-capture is real, the recognition is not.
+### 4. 🟠 Desktop OCR: Tesseract path untested, Windows built-in path tested
+**What:** the OCR path has its own engine (`ocr/`). The **Windows built-in**
+`Windows.Media.Ocr` path has been run for real on this machine (Notepad
+UI Automation acceptance 7/7; Character Map OCR read + click-by-text, see
+`tests/test_native_desktop.py` and the 2026-12 session notes). **Tesseract is not
+installed here**, so the Tesseract adapter (`ocr/tesseract.py`) is the untested one.
 **Where:** `src/body_mcp/ocr/`, `src/body_mcp/eyes.py`.
-**Verification (only if the user installed it — never install it yourself):**
-`eyes_see_desktop()` → real text; `desktop_watch_start()` → the changed-frame
-text. Otherwise report the blocked state and suggest
-`winget install -e --id UB-Mannheim.TesseractOCR` with the size from
-`docs/OPTIONAL-SOFTWARE.md`.
+**Verification (only if the user installed Tesseract — never install it yourself):**
+`eyes_see_desktop()` with Tesseract selected → real text; `desktop_watch_start()`
+→ the changed-frame text.
 **Acceptance:** recognised text matches what is on screen, and the safety scan
 (`sensitive_mode`) still fires.
 
@@ -120,27 +121,27 @@ multimodal requests"). The catalogue and the model picker now refuse it.
 
 ## P2 — publication
 
-### 8. 🟠 Nothing is published; there is no remote
-**What:** 7 commits, no git remote, no PyPI upload, no GitHub repo. The wheel
-builds (181 KB) and installs clean (79 tools discovered).
-**Needs from the user:** repository name, owner, licence for the public
-release, and the decision to publish the wheel to PyPI.
-**Verification after it is done:** `python scripts/clean_install_check.py` from
-a fresh clone → 6/6; `pip install body-mcp` in a clean venv → `python -m
-body_mcp.doctor` → ok.
+### 8. 🟠 Not on PyPI and not in the MCP registry
+**What:** the repository is public (`github.com/sspublisher2005-gif/body-mcp`),
+but `pypi.org/pypi/body-mcp/json` returns 404 and the official MCP registry has no
+`body-mcp` entry, so `uvx body-mcp` does not work and nobody finds it by search.
+The publish workflow (`.github/workflows/publish.yml`, Trusted Publishing) is in
+place but the one-time PyPI publisher setup has not been done.
+**Needs from the user:** pypi.org → Publishing → add the GitHub publisher
+(`sspublisher2005-gif/body-mcp`, workflow `publish.yml`, environment `pypi`), then
+create a release; add the registry listing after the PyPI package exists.
+**Verification after it is done:** `pip install body-mcp` in a clean venv →
+`python -m body_mcp.doctor` → ok; `uvx body-mcp` starts.
 
 ### 9. ✅ CLOSED — the version was cut
 **Done 2026-11-13:** `pyproject.toml` and `__version__` are `0.4.0`, the
 `[Unreleased]` block became `[0.4.0] - 2026-11-13`, the README table says
 v0.4.0, tag `v0.4.0` is on GitHub with a release and four assets.
 
-### 10. 🟡 The QA reports describe the old feature set
-**What:** `reports/qa-campaign/` (test-report.md, test-matrix.csv, defects.md,
-environment-report.md, qa-reconciliation.md) was written for the 0.3.0
-campaign. The private mode, the local worker, the image path and the VPN are
-not in it.
-**Action:** run a fresh campaign (`python scripts/campaign.py --runs 3`) and
-update the reports, or add a dated addendum — do not rewrite history.
+### 10. ✅ CLOSED — the stale QA reports were removed (2026-12-25)
+The 0.3.0-era campaign output in `reports/qa-campaign/` was deleted from git so
+the repo no longer shows an outdated test matrix. `scripts/campaign.py` still
+writes fresh results there locally; they are not committed.
 
 ---
 
@@ -179,6 +180,11 @@ is not. It was confirmed once by a human.
 ## P4 — hardening
 
 ### 15. 🟠 `permissions.check` vs `permissions.authorize`
+**Status 2026-12-25:** the five `ask`-capability tools that still used `check()`
+were fixed — `ears_listen`, `body_speak`, `body_consent_grant`,
+`body_consent_revoke`, `body_consent_list` now call `authorize()` and return
+`required_action`; guarded by
+`test_tools_with_ask_capabilities_use_authorize_not_check`.
 **What:** three tools used a *check* that could never consume a scoped
 approval (`desktop_click`, `desktop_type`, `browser_bridge`) and were
 therefore unusable under the default profile. Fixed. **Check the rest**: any

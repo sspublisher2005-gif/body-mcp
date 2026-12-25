@@ -177,3 +177,32 @@ def test_body_status_distinguishes_registered_from_visible():
     assert s["tools_registered"] == 88
     assert s["tools_in_your_view"] == len(asyncio.run(server.mcp.list_tools()))
     assert s["focus"] == "core"
+
+
+def test_tools_with_ask_capabilities_use_authorize_not_check(monkeypatch):
+    # mic and user_preferences default to "ask". permissions.check() just reports
+    # the ask decision and never consumes an approval, so ears_listen, body_speak
+    # and the consent tools could never run under the default profile. They must
+    # call authorize() and hand back the required_action spec.
+    from body_mcp import permissions
+
+    original = permissions.load_profile
+
+    def default_profile():
+        p = original()
+        p["capabilities"]["mic"] = "ask"
+        p["capabilities"]["user_preferences"] = "ask"
+        return p
+
+    monkeypatch.setattr(permissions, "load_profile", default_profile)
+    for call, kwargs in (
+        (server.body_speak, {"text": "hello"}),
+        (server.ears_listen, {"seconds": 1}),
+        (server.body_consent_list, {}),
+        (server.body_consent_grant, {"origin": "https://example.com", "minutes": 5}),
+    ):
+        result = asyncio.run(call(**kwargs))
+        assert result["success"] is False, call.__name__
+        assert result["data"]["permission"] == "ask", call.__name__
+        assert "required_action" in result["data"], call.__name__
+        assert "reflex_ask" in result["message"], call.__name__

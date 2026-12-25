@@ -3,6 +3,38 @@
 All notable changes to Body-MCP. The format follows Keep a Changelog; the project
 follows semantic versioning.
 
+## [Unreleased]
+
+### Added
+- `eyes_see_browser` returns a viewport `box` for each interactive element and
+  `diagnostics`: console errors/warnings, uncaught JS errors, failed requests,
+  HTTP >= 400, JS dialogs (auto-dismissed, never accepted). `wait_until` selects
+  `load` | `domcontentloaded` | `networkidle`.
+- `reflex_verify` is an assertion engine: text, URL contains / changed, title,
+  selector visible or hidden, last HTTP status, no console errors, no failed
+  requests — each with evidence; `data.status` is `CONFIRMED` only when all pass.
+- Failed tool results carry `data.failure_context` automatically.
+- Warm PowerShell worker for Windows UI Automation and Windows.Media.Ocr
+  (0.33–0.43 s warm inspect vs 3.15 s cold on a 43-control window).
+
+### Changed
+- Default `tools/list` view cut from 48 to 20 tools (14.4 KB wire schema against
+  49.9 KB for all 88); everything else stays registered behind `body_focus()` /
+  `body_tool_search()`.
+- README verified against code (versions, TTS, bridge status, OCR matrix).
+- Removed from git: old QA campaign output, `PROJECT_REPORT.md`,
+  `CLAUDE_HANDOFF_PROMPT.md` and the author handoff/report scripts.
+
+### Fixed
+- Window rectangles were DPI-virtualized on scaled displays (clipped OCR region,
+  short clicks); geometry reads now set per-monitor awareness first.
+- Point-click gate required zero input across the whole scan (refused every time
+  on a busy machine); now requires 400 ms of quiet plus a foreground re-check.
+- A timed-out OCR probe was cached as "no OCR engine installed" for the process.
+- Minimized windows reported a -32000 rect; the rect is re-read after focus.
+- `ears_listen`, `body_speak` and `body_consent_*` called `check()` on `ask`
+  capabilities and could never run under the default profile; now `authorize()`.
+
 ## [0.4.0] - 2026-11-13
 
 The private mode's content half, and a body that can see without OCR.

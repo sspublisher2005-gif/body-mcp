@@ -350,11 +350,14 @@ async def ears_listen(seconds: int = 8, stop_on_silence: bool = True) -> dict:
     (like a push-to-talk button); the transcript comes back with the fragments that
     were recognised with LOW confidence so you can ask the user to confirm them.
     The transcript is editable: send it, edit it, or ignore it."""
-    allowed = permissions.check("mic", tool="ears_listen", target="default-microphone",
-                                risk="low", action="record microphone")
+    allowed = await permissions.authorize(
+        "mic", tool="ears_listen", target="default-microphone", risk="low",
+        action="record microphone")
     if not allowed.allowed:
         return {"success": False, "message": allowed.message,
-                "data": {"permission": allowed.decision}}
+                "data": {"permission": allowed.decision,
+                         "required_action": permissions.required_action_spec(
+                             "ears_listen", "mic", "default-microphone")}}
     result = await anyio.to_thread.run_sync(
         lambda: ears.listen(seconds, stop_on_silence=stop_on_silence))
     return result
@@ -630,12 +633,14 @@ async def body_consent_grant(origin: str, minutes: int = 60) -> dict:
     Consequential/write actions ALWAYS still need a fresh approval, even with an
     active scope. Scope lives in consents.json, expires on its own, and is
     revocable with body_consent_revoke. Minutes capped at 1440 (24 h)."""
-    allowed = permissions.check("user_preferences", tool="body_consent_grant",
-                                target=origin, risk="low",
-                                action="grant a scoped consent")
+    allowed = await permissions.authorize(
+        "user_preferences", tool="body_consent_grant", target=origin, risk="low",
+        action="grant a scoped consent")
     if not allowed.allowed:
         return {"success": False, "message": allowed.message,
-                "data": {"permission": allowed.decision}}
+                "data": {"permission": allowed.decision,
+                         "required_action": permissions.required_action_spec(
+                             "body_consent_grant", "user_preferences", origin)}}
     from . import consent_scopes
 
     result = consent_scopes.grant(origin, minutes=minutes)
@@ -653,12 +658,14 @@ async def body_consent_grant(origin: str, minutes: int = 60) -> dict:
 @mcp.tool()
 async def body_consent_revoke(origin: str = "") -> dict:
     """Revoke scoped consent. Empty origin revokes ALL scopes."""
-    allowed = permissions.check("user_preferences", tool="body_consent_revoke",
-                                target=origin or "all", risk="low",
-                                action="revoke scoped consent")
+    allowed = await permissions.authorize(
+        "user_preferences", tool="body_consent_revoke", target=origin or "all",
+        risk="low", action="revoke scoped consent")
     if not allowed.allowed:
         return {"success": False, "message": allowed.message,
-                "data": {"permission": allowed.decision}}
+                "data": {"permission": allowed.decision,
+                         "required_action": permissions.required_action_spec(
+                             "body_consent_revoke", "user_preferences", origin or "all")}}
     from . import consent_scopes
 
     removed = consent_scopes.revoke(origin)
@@ -673,12 +680,14 @@ async def body_consent_revoke(origin: str = "") -> dict:
 @mcp.tool()
 async def body_consent_list() -> dict:
     """List the active (non-expired) scoped consents."""
-    allowed = permissions.check("user_preferences", tool="body_consent_list",
-                                target="list", risk="low",
-                                action="list scoped consents")
+    allowed = await permissions.authorize(
+        "user_preferences", tool="body_consent_list", target="list", risk="low",
+        action="list scoped consents")
     if not allowed.allowed:
         return {"success": False, "message": allowed.message,
-                "data": {"permission": allowed.decision}}
+                "data": {"permission": allowed.decision,
+                         "required_action": permissions.required_action_spec(
+                             "body_consent_list", "user_preferences", "list")}}
     from . import consent_scopes
 
     scopes = consent_scopes.active()
@@ -1074,11 +1083,14 @@ async def body_speak(text: str, voice: str = "") -> dict:
 
     Playback runs in the background and can be stopped with body_stop_speaking().
     Typed chat stays fully usable without this; the tool never sends audio anywhere."""
-    allowed = permissions.check("mic", tool="body_speak", target="local tts",
-                                risk="low", action="speak text locally")
+    allowed = await permissions.authorize(
+        "mic", tool="body_speak", target="local tts", risk="low",
+        action="speak text locally")
     if not allowed.allowed:
         return {"success": False, "message": allowed.message,
-                "data": {"permission": allowed.decision}}
+                "data": {"permission": allowed.decision,
+                         "required_action": permissions.required_action_spec(
+                             "body_speak", "mic", "local tts")}}
     return tts.speak(text, voice=voice or None)
 
 
